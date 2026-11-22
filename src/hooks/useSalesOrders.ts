@@ -102,6 +102,8 @@ interface RecordPaymentInput {
   so_id: string
   amount: number
   payment_method?: string
+  /** True when this payment clears the whole outstanding balance. */
+  completes?: boolean
 }
 
 export function useRecordPreOrderPayment() {
@@ -111,10 +113,14 @@ export function useRecordPreOrderPayment() {
     mutationFn: async ({ so_id, amount, payment_method }: RecordPaymentInput) => {
       return await api.post(`/sales-orders/${so_id}/payment`, { amount, payment_method })
     },
-    onSuccess: () => {
+    onSuccess: (_data, variables) => {
       queryClient.invalidateQueries({ queryKey: ['sales_orders'] })
       queryClient.invalidateQueries({ queryKey: ['customers'] })
-      toast.success('Payment recorded')
+      if (variables.completes) {
+        toast.success('Payment complete — this invoice is now fully paid.')
+      } else {
+        toast.success('Payment recorded')
+      }
     },
     onError: (error: Error) => {
       toast.error(`Failed to record payment: ${error.message}`)

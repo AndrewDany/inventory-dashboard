@@ -69,8 +69,38 @@ try {
           KEY `idx_customers_phone` (`phone`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     ");
+
+    $discountColumn = $pdo->prepare("
+        SELECT COUNT(*)
+        FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME = 'sales_order_items'
+          AND COLUMN_NAME = 'discount_amount'
+    ");
+    $discountColumn->execute();
+    if ((int)$discountColumn->fetchColumn() === 0) {
+        $pdo->exec("
+            ALTER TABLE `sales_order_items`
+            ADD COLUMN `discount_amount` DECIMAL(12, 2) NOT NULL DEFAULT 0.00 AFTER `unit_price`
+        ");
+    }
+
+    $replacementSkuColumn = $pdo->prepare("
+        SELECT COUNT(*)
+        FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME = 'returns'
+          AND COLUMN_NAME = 'replacement_sku'
+    ");
+    $replacementSkuColumn->execute();
+    if ((int)$replacementSkuColumn->fetchColumn() === 0) {
+        $pdo->exec("
+            ALTER TABLE `returns`
+            ADD COLUMN `replacement_sku` VARCHAR(100) NULL AFTER `sku`
+        ");
+    }
 } catch (PDOException $e) {
-    error_log('Database connection failed: ' . $e->getMessage());
+    error_log('Database connection or initialization failed: ' . $e->getMessage());
     http_response_code(500);
     echo json_encode([
         'success' => false,

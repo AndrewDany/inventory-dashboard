@@ -63,7 +63,7 @@ try {
             break;
 
         case 'adjustments':
-            handleAdjustmentRoutes($pdo, $method);
+            handleAdjustmentRoutes($pdo, $method, $uriParts);
             break;
 
         case 'purchase-orders':

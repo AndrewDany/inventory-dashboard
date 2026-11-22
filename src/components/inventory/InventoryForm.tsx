@@ -1,10 +1,10 @@
 import { useEffect, useState, lazy, Suspense } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { ImagePlus, ScanLine, X } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { inventoryItemSchema, type InventoryFormValues } from '../../lib/schemas'
+import { inventoryItemSchema, type InventoryFormInput, type InventoryFormValues } from '../../lib/schemas'
 import { useAddInventoryItem, useUpdateInventoryItem } from '../../hooks/useInventory'
 import { useLocations } from '../../hooks/useLocations'
 import { useSuppliers } from '../../hooks/useSuppliers'
@@ -45,13 +45,13 @@ export default function InventoryForm({
 
   const {
     register,
+    control,
     handleSubmit,
     setValue,
     setError,
-    watch,
     formState: { errors, isSubmitting },
-  } = useForm<InventoryFormValues>({
-    resolver: zodResolver(inventoryItemSchema) as any,
+  } = useForm<InventoryFormInput, unknown, InventoryFormValues>({
+    resolver: zodResolver(inventoryItemSchema),
     defaultValues: item
       ? {
           name: item.name,
@@ -108,22 +108,26 @@ export default function InventoryForm({
   const isEditMode = Boolean(item)
   const isBundleMode = !isEditMode && mode === 'bundle'
   const isYardMode = !isEditMode && mode === 'yard'
-  const locationValue = watch('location_id')
-  const unitTypeValue = watch('unit_type')
-  const unitOfMeasureValue = watch('unit_of_measure')
-  const unitsPerBoxValue = watch('units_per_box')
-  const supplierValue = watch('supplier')
+  const locationValue = useWatch({ control, name: 'location_id' })
+  const unitTypeValue = useWatch({ control, name: 'unit_type' })
+  const unitOfMeasureValue = useWatch({ control, name: 'unit_of_measure' })
+  const unitsPerBoxValue = useWatch({ control, name: 'units_per_box' })
+  const supplierValue = useWatch({ control, name: 'supplier' })
   const isWeight = unitTypeValue === 'weight'
   const isBox = unitTypeValue === 'box'
   const hasBoxConversion = isBox && Boolean(unitsPerBoxValue)
 
   async function onSubmit(values: InventoryFormValues) {
+    if (isEditMode && item && !values.sku.trim()) {
+      values = { ...values, sku: item.sku }
+    }
+
+    if (values.unit_of_measure === 'yard') {
+      values = { ...values, bundle_yards: 100 }
+    }
+
     if (isBundleMode) {
-      const yardsPerBundle = Number(values.bundle_yards)
-      if (!Number.isFinite(yardsPerBundle) || yardsPerBundle <= 0) {
-        setError('bundle_yards', { type: 'validate', message: 'Enter a bundle size greater than 0' })
-        return
-      }
+      const yardsPerBundle = 100
       if (values.bundle_price == null) {
         setError('bundle_price', { type: 'validate', message: 'Bundle price is required' })
         return
@@ -221,7 +225,7 @@ export default function InventoryForm({
       <div>
         <Label htmlFor="sku" className="mb-1 block">SKU</Label>
         <div className="flex gap-2">
-          <Input id="sku" {...register('sku')} className="flex-1" />
+          <Input id="sku" {...register('sku')} className="flex-1" placeholder={isEditMode ? '' : 'Generated automatically if blank'} />
           <Button
             type="button"
             variant="outline"
@@ -232,6 +236,7 @@ export default function InventoryForm({
             <ScanLine size={18} />
           </Button>
         </div>
+        {!isEditMode && <p className="mt-1 text-xs text-slate-500">Leave blank to generate a unique SKU when the product is saved.</p>}
         {errors.sku && <p className="text-red-600 text-sm mt-1">{errors.sku.message}</p>}
       </div>
 
@@ -352,8 +357,8 @@ export default function InventoryForm({
       {unitOfMeasureValue === 'yard' && !isYardMode && (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <div>
-            <Label htmlFor="bundle_yards" className="mb-1 block">Bundle (yards)</Label>
-            <Input id="bundle_yards" type="number" min="0.01" step="0.01" required={isBundleMode} {...register('bundle_yards')} />
+            <Label className="mb-1 block">Bundle Size</Label>
+            <Input value="100 yards" readOnly />
           </div>
           <div>
             <Label htmlFor="bundle_price" className="mb-1 block">Bundle Price (GHC)</Label>

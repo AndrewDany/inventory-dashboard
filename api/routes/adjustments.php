@@ -55,7 +55,7 @@ function handleBatchRoutes(PDO $pdo, string $method, array $uriParts): void
     jsonError('Method not allowed', 405);
 }
 
-function handleAdjustmentRoutes(PDO $pdo, string $method): void
+function handleAdjustmentRoutes(PDO $pdo, string $method, array $uriParts = []): void
 {
     $auth = requireAuth();
 
@@ -209,6 +209,185 @@ function handleAdjustmentRoutes(PDO $pdo, string $method): void
         } catch (Exception $e) {
             $pdo->rollBack();
             jsonError('Adjustment failed: ' . $e->getMessage(), 500);
+        }
+    }
+
+    if ($method === 'PUT' || $method === 'PATCH') {
+        if ($auth['role'] === 'demo') jsonError('Demo account cannot modify adjustments', 403);
+
+        $id = $uriParts[1] ?? '';
+        if ($id === '') jsonError('Adjustment ID is required', 400);
+
+        $input = getJsonInput();
+        $sku = trim($input['sku'] ?? '');
+        $locationId = trim($input['location_id'] ?? '');
+        $quantityDelta = (float)($input['quantity_delta'] ?? 0);
+        $reason = $input['reason'] ?? '';
+        $notes = $input['notes'] ?? null;
+        $allowedReasons = ['manual_add', 'manual_remove', 'cycle_count', 'write_off', 'other'];
+
+        if ($sku === '' || $locationId === '' || $quantityDelta === 0 || !is_finite($quantityDelta)) {
+            jsonError('SKU, location, and a non-zero quantity change are required', 400);
+        }
+        if (!in_array($reason, $allowedReasons, true)) {
+            jsonError('Invalid adjustment reason', 400);
+        }
+
+        $pdo->beginTransaction();
+        try {
+            $adjustmentStmt = $pdo->prepare('SELECT * FROM inventory_adjustments WHERE id = ? FOR UPDATE');
+            $adjustmentStmt->execute([$id]);
+            $adjustment = $adjustmentStmt->fetch();
+            if (!$adjustment) {
+                $pdo->rollBack();
+                jsonError('Adjustment not found', 404);
+            }
+
+            $oldSku = $adjustment['sku'];
+            $oldDelta = (float)$adjustment['quantity_delta'];
+            $skus = array_values(array_unique([$oldSku, $sku]));
+            $itemQuery = $pdo->prepare(
+                'SELECT id, sku, name, quantity, unit_price, unit_cost
+                 FROM inventory_items
+                 WHERE sku IN (' . implode(',', array_fill(0, count($skus), '?')) . ')
+                 ORDER BY id
+                 FOR UPDATE'
+            );
+            $itemQuery->execute($skus);
+            $items = [];
+            foreach ($itemQuery->fetchAll() as $item) {
+                $items[$item['sku']] = $item;
+            }
+            if (!isset($items[$oldSku]) || !isset($items[$sku])) {
+                $pdo->rollBack();
+                jsonError('The original or selected inventory item could not be found', 404);
+            }
+
+            $oldItem = $items[$oldSku];
+            $newItem = $items[$sku];
+            $deltas = [];
+            if ($oldItem['id'] === $newItem['id']) {
+                $deltas[$newItem['id']] = ['item' => $newItem, 'delta' => $quantityDelta - $oldDelta];
+            } else {
+                $deltas[$oldItem['id']] = ['item' => $oldItem, 'delta' => -$oldDelta];
+                $deltas[$newItem['id']] = ['item' => $newItem, 'delta' => $quantityDelta];
+            }
+
+            foreach ($deltas as $change) {
+                $resultingQuantity = (float)$change['item']['quantity'] + $change['delta'];
+                if ($resultingQuantity < 0) {
+                    $pdo->rollBack();
+                    jsonError('This correction would reduce stock below zero', 409);
+                }
+            }
+
+            $email = $auth['email'] ?? 'system';
+            $updateItem = $pdo->prepare('UPDATE inventory_items SET quantity = ?, last_updated = NOW() WHERE id = ?');
+            $insertBatch = $pdo->prepare(
+                'INSERT INTO inventory_batches (id, sku, inventory_item_id, batch_code, initial_quantity, on_hand_quantity, unit_cost)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)'
+            );
+            $decrementBatch = $pdo->prepare('UPDATE inventory_batches SET on_hand_quantity = on_hand_quantity - ? WHERE id = ?');
+            $movement = $pdo->prepare(
+                'INSERT INTO stock_movements (id, item_id, item_name, change_amount, reason, location_id, user_email)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)'
+            );
+            $audit = $pdo->prepare(
+                'INSERT INTO audit_events (id, event_type, entity_type, entity_id, sku, quantity_delta, actor_user_email)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)'
+            );
+
+            foreach ($deltas as $change) {
+                $item = $change['item'];
+                $delta = $change['delta'];
+                if ($delta === 0.0) continue;
+
+                $newQuantity = (float)$item['quantity'] + $delta;
+                $updateItem->execute([$newQuantity, $item['id']]);
+
+                if ($delta > 0) {
+                    $cost = (float)($item['unit_cost'] ?? $item['unit_price'] ?? 0);
+                    $insertBatch->execute([
+                        generateUuid(),
+                        $item['sku'],
+                        $item['id'],
+                        'ADJ-EDIT-' . $adjustment['adjustment_number'] . '-' . strtoupper(substr(uniqid(), -6)),
+                        $delta,
+                        $delta,
+                        $cost,
+                    ]);
+                } else {
+                    $remaining = abs($delta);
+                    $batchStmt = $pdo->prepare(
+                        'SELECT id, on_hand_quantity FROM inventory_batches
+                         WHERE sku = ? AND on_hand_quantity > 0
+                         ORDER BY received_date ASC
+                         FOR UPDATE'
+                    );
+                    $batchStmt->execute([$item['sku']]);
+                    foreach ($batchStmt->fetchAll() as $batch) {
+                        if ($remaining <= 0) break;
+                        $take = min((float)$batch['on_hand_quantity'], $remaining);
+                        $decrementBatch->execute([$take, $batch['id']]);
+                        $remaining -= $take;
+                    }
+                }
+
+                $movementLocationId = $oldItem['id'] !== $newItem['id'] && $item['id'] === $oldItem['id']
+                    ? $adjustment['location_id']
+                    : $locationId;
+                $movement->execute([
+                    generateUuid(),
+                    $item['id'],
+                    $item['name'],
+                    $delta,
+                    'Adjustment correction (' . $adjustment['adjustment_number'] . '): ' . $reason . ($notes ? ': ' . $notes : ''),
+                    $movementLocationId,
+                    $email,
+                ]);
+                $audit->execute([
+                    generateUuid(),
+                    'stock_adjustment_edited',
+                    'inventory_adjustment',
+                    $id,
+                    $item['sku'],
+                    $delta,
+                    $email,
+                ]);
+            }
+
+            $updateAdjustment = $pdo->prepare(
+                'UPDATE inventory_adjustments
+                 SET inventory_item_id = ?, sku = ?, location_id = ?, quantity_delta = ?, reason = ?, notes = ?
+                 WHERE id = ?'
+            );
+            $updateAdjustment->execute([
+                $newItem['id'],
+                $sku,
+                $locationId,
+                $quantityDelta,
+                $reason,
+                $notes,
+                $id,
+            ]);
+
+            if (count(array_filter($deltas, static fn(array $change): bool => $change['delta'] !== 0.0)) === 0) {
+                $audit->execute([
+                    generateUuid(),
+                    'stock_adjustment_edited',
+                    'inventory_adjustment',
+                    $id,
+                    $sku,
+                    0,
+                    $email,
+                ]);
+            }
+
+            $pdo->commit();
+            jsonSuccess(['id' => $id, 'new_quantity' => (float)$newItem['quantity'] + ($deltas[$newItem['id']]['delta'] ?? 0)], 200, 'Adjustment updated');
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            jsonError('Adjustment update failed: ' . $e->getMessage(), 500);
         }
     }
 

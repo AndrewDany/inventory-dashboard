@@ -100,12 +100,12 @@ INSERT INTO `inventory_items` (
   (UUID(), 'Edge Glossy 1.5 inches', 'EDGE-GLOSSY-15IN', 'Edge', NULL, NULL, '1.5 inches', 'weight', 'yard', NULL, NULL, 100, 320.00, NULL, 0, 0, 6.00),
   (UUID(), 'Edge Matt 3/4 inch', 'EDGE-MATT-075IN', 'Edge', NULL, NULL, '3/4 inch', 'weight', 'yard', NULL, NULL, 100, 180.00, NULL, 0, 0, 3.00),
   (UUID(), 'Edge Matt 1.5 inches', 'EDGE-MATT-15IN', 'Edge', NULL, NULL, '1.5 inches', 'weight', 'yard', NULL, NULL, 100, 300.00, NULL, 0, 0, 4.00),
-  (UUID(), 'Edge Gold (Plaster) 3/4 inch', 'EDGE-GOLD-075IN', 'Edge', 'Gold (Plaster)', NULL, '3/4 inch', 'weight', 'yard', NULL, NULL, 50, 350.00, NULL, 0, 0, 9.00),
-  (UUID(), 'Edge Gold (Plaster) 1 inch', 'EDGE-GOLD-1IN', 'Edge', 'Gold (Plaster)', NULL, '1 inch', 'weight', 'yard', NULL, NULL, 50, 400.00, NULL, 0, 0, 13.00),
-  (UUID(), 'Edge Gold (Plaster) 1.5 inches', 'EDGE-GOLD-15IN', 'Edge', 'Gold (Plaster)', NULL, '1.5 inches', 'weight', 'yard', NULL, NULL, 50, 500.00, NULL, 0, 0, 15.00),
-  (UUID(), 'Edge Gold (Plaster) 2 inches', 'EDGE-GOLD-2IN', 'Edge', 'Gold (Plaster)', NULL, '2 inches', 'weight', 'yard', NULL, NULL, 50, 630.00, NULL, 0, 0, 18.00),
-  (UUID(), 'Edge Gold (Plaster) 2.5 inches', 'EDGE-GOLD-25IN', 'Edge', 'Gold (Plaster)', NULL, '2.5 inches', 'weight', 'yard', NULL, NULL, 50, 670.00, NULL, 0, 0, 19.00),
-  (UUID(), 'PVC Veneer', 'PVC-VENEER', 'Veneer', NULL, NULL, NULL, 'weight', 'yard', NULL, NULL, 50, 600.00, NULL, 0, 0, 13.00)
+  (UUID(), 'Edge Gold (Plaster) 3/4 inch', 'EDGE-GOLD-075IN', 'Edge', 'Gold (Plaster)', NULL, '3/4 inch', 'weight', 'yard', NULL, NULL, 100, 350.00, NULL, 0, 0, 9.00),
+  (UUID(), 'Edge Gold (Plaster) 1 inch', 'EDGE-GOLD-1IN', 'Edge', 'Gold (Plaster)', NULL, '1 inch', 'weight', 'yard', NULL, NULL, 100, 400.00, NULL, 0, 0, 13.00),
+  (UUID(), 'Edge Gold (Plaster) 1.5 inches', 'EDGE-GOLD-15IN', 'Edge', 'Gold (Plaster)', NULL, '1.5 inches', 'weight', 'yard', NULL, NULL, 100, 500.00, NULL, 0, 0, 15.00),
+  (UUID(), 'Edge Gold (Plaster) 2 inches', 'EDGE-GOLD-2IN', 'Edge', 'Gold (Plaster)', NULL, '2 inches', 'weight', 'yard', NULL, NULL, 100, 630.00, NULL, 0, 0, 18.00),
+  (UUID(), 'Edge Gold (Plaster) 2.5 inches', 'EDGE-GOLD-25IN', 'Edge', 'Gold (Plaster)', NULL, '2.5 inches', 'weight', 'yard', NULL, NULL, 100, 670.00, NULL, 0, 0, 19.00),
+  (UUID(), 'PVC Veneer', 'PVC-VENEER', 'Veneer', NULL, NULL, NULL, 'weight', 'yard', NULL, NULL, 100, 600.00, NULL, 0, 0, 13.00)
 ON DUPLICATE KEY UPDATE
   `name` = VALUES(`name`),
   `category` = VALUES(`category`),

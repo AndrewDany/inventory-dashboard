@@ -48,6 +48,7 @@ export default function PointOfSale() {
 
   const [search, setSearch] = useState('')
   const [cart, setCart] = useState<CartLine[]>([])
+  const [discountItemId, setDiscountItemId] = useState<string | null>(null)
   const [showScanner, setShowScanner] = useState(false)
   const [locationId, setLocationId] = useState('')
   const [customerName, setCustomerName] = useState('')
@@ -57,6 +58,8 @@ export default function PointOfSale() {
   const [isVerifyingCustomer, setIsVerifyingCustomer] = useState(false)
   const [shippingAddress, setShippingAddress] = useState('')
   const [paymentStatus, setPaymentStatus] = useState('Cash')
+  const [depositAmount, setDepositAmount] = useState('')
+  const [depositMethod, setDepositMethod] = useState('Cash')
   const [dueDate, setDueDate] = useState(() => {
     const date = new Date()
     date.setDate(date.getDate() + 30)
@@ -124,12 +127,23 @@ export default function PointOfSale() {
 
   const filteredItems = useMemo(() => {
     if (!search) return []
-    const q = search.toLowerCase()
+    const terms = search.toLowerCase().trim().split(/\s+/).filter(Boolean)
     return (items ?? []).filter(
-      (item) =>
-        [item.name, item.sku, item.category, item.type, item.brand, item.color, item.size].some((value) =>
-          String(value ?? '').toLowerCase().includes(q)
-        )
+      (item) => {
+        const searchableValues = [
+          item.name,
+          item.sku,
+          item.category,
+          item.type,
+          item.brand,
+          item.color,
+          item.size,
+          item.unit_of_measure,
+          item.unit_of_measure === 'yard' && item.bundle_price != null ? 'bundle' : '',
+        ].map((value) => String(value ?? '').toLowerCase())
+
+        return terms.every((term) => searchableValues.some((value) => value.includes(term)))
+      }
     )
   }, [items, search])
 
@@ -140,11 +154,12 @@ export default function PointOfSale() {
     }, {})
   }, [items])
 
-  function addToCart(item: (typeof filteredItems)[number]) {
+  function addToCart(item: (typeof filteredItems)[number], requestedSellMode?: CartLine['sellMode']) {
     const available = stockBySku[item.sku] ?? 0
     const existingLine = cart.find((line) => line.item.id === item.id)
-    const existingStockQty = existingLine ? stockQuantity(existingLine) : 0
-    const sellMode = existingLine?.sellMode ?? defaultSellMode(item)
+    const sellMode = requestedSellMode ?? existingLine?.sellMode ?? defaultSellMode(item)
+    const isChangingSellMode = Boolean(existingLine && existingLine.sellMode !== sellMode)
+    const existingStockQty = existingLine && !isChangingSellMode ? stockQuantity(existingLine) : 0
     const addedStockQty = stockQuantity({ item, quantity: 1, sellMode })
 
     if (existingStockQty + addedStockQty > available) {
@@ -156,7 +171,9 @@ export default function PointOfSale() {
       const existing = prev.find((line) => line.item.id === item.id)
       if (existing) {
         return prev.map((line) =>
-          line.item.id === item.id ? { ...line, quantity: line.quantity + 1 } : line
+          line.item.id === item.id
+            ? { ...line, quantity: isChangingSellMode ? 1 : line.quantity + 1, sellMode }
+            : line
         )
       }
       return [...prev, { item, quantity: 1, sellMode }]
@@ -174,10 +191,14 @@ export default function PointOfSale() {
 
   function removeLine(itemId: string) {
     setCart((prev) => prev.filter((line) => line.item.id !== itemId))
+    if (discountItemId === itemId) setDiscountItemId(null)
   }
 
-  const subtotal = cart.reduce((sum, line) => sum + lineSubtotal(line), 0)
-  const grandTotal = subtotal
+  const subtotal = cart.reduce((sum, line) => sum + line.quantity * pricePerBaseUnit(line), 0)
+  const grandTotal = cart.reduce((sum, line) => sum + lineSubtotal(line), 0)
+  const discountTotal = subtotal - grandTotal
+  const depositValue = Number(depositAmount) || 0
+  const balanceLeft = Math.max(0, grandTotal - depositValue)
 
   async function handleCheckout() {
     if (cart.length === 0 || !locationId) return
@@ -210,8 +231,16 @@ export default function PointOfSale() {
         toast.error('This customer has no credit limit. Ask an admin to set one.')
         return
       }
-      if (grandTotal + customerCredit.outstanding_balance > customerCredit.credit_limit + 0.001) {
-        toast.error('This sale exceeds the customer’s available credit.')
+      if (depositAmount !== '' && (!Number.isFinite(Number(depositAmount)) || Number(depositAmount) < 0)) {
+        toast.error('Enter a valid initial deposit amount.')
+        return
+      }
+      if (depositValue >= grandTotal - 0.001 && grandTotal > 0 && depositValue > 0) {
+        toast.error('The initial deposit must be less than the total. Use Cash or Mobile Money for a full payment.')
+        return
+      }
+      if (balanceLeft + customerCredit.outstanding_balance > customerCredit.credit_limit + 0.001) {
+        toast.error('The balance left exceeds the customer’s available credit.')
         return
       }
     }
@@ -239,6 +268,8 @@ export default function PointOfSale() {
         shippingAddress: shippingAddress || undefined,
         paymentStatus,
         dueDate: paymentStatus === 'Credit' ? dueDate : undefined,
+        depositAmount: paymentStatus === 'Credit' && depositValue > 0 ? depositValue : undefined,
+        depositMethod: paymentStatus === 'Credit' && depositValue > 0 ? depositMethod : undefined,
         companyName: 'samdamventures.com',
       })
       localStorage.setItem('pos_invoice_daily_count', JSON.stringify({
@@ -253,12 +284,15 @@ export default function PointOfSale() {
       setInvoiceUrl(null)
       setShowInvoiceModal(true)
       setCart([])
+      setDiscountItemId(null)
       setCustomerName('')
       setCustomerEmail('')
       setCustomerPhone('')
       setCustomerVerified(false)
       setShippingAddress('')
       setPaymentStatus('Cash')
+      setDepositAmount('')
+      setDepositMethod('Cash')
       setCustomerCredit(null)
     } catch {
       // Error handled by mutation's onError toast
@@ -441,27 +475,57 @@ export default function PointOfSale() {
             {filteredItems.length > 0 && (
               <div className="mt-3 max-h-96 overflow-y-auto bg-white dark:bg-slate-900 rounded-lg border border-gray-200 dark:border-slate-800 divide-y dark:divide-slate-800">
                 {filteredItems.map((item) => (
-                  <button
-                    key={item.id}
-                    onClick={() => addToCart(item)}
-                    className="w-full flex justify-between items-center p-3 hover:bg-gray-50 dark:hover:bg-slate-800 text-left"
-                  >
-                    <div>
-                      <p className="text-sm font-medium text-slate-900 dark:text-slate-100">{item.name}</p>
-                      <p className="text-xs text-gray-500 dark:text-slate-400">
-                        {item.sku}
-                        {[item.brand, item.type, item.color, item.size].filter(Boolean).length > 0 &&
-                          ` · ${[item.brand, item.type, item.color, item.size].filter(Boolean).join(' / ')}`}
-                        {` · ${item.quantity} ${getUnitLabel(item)} in stock`}
-                      </p>
-                    </div>
-                    <span className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                      GHC {Number(item.unit_price ?? 0).toFixed(2)}{item.unit_of_measure === 'yard' ? ' / yard' : ''}
-                      {item.bundle_price != null && (
-                        <span className="block text-xs text-gray-500">Bundle GHC {Number(item.bundle_price).toFixed(2)}</span>
-                      )}
-                    </span>
-                  </button>
+                  <div key={item.id}>
+                    <button
+                      onClick={() => addToCart(item)}
+                      className="w-full flex justify-between items-center p-3 hover:bg-gray-50 dark:hover:bg-slate-800 text-left"
+                    >
+                      <div>
+                        <p className="text-sm font-medium text-slate-900 dark:text-slate-100">{item.name}</p>
+                        <p className="text-xs text-gray-500 dark:text-slate-400">
+                          {item.sku}
+                          {[item.brand, item.type, item.color, item.size].filter(Boolean).length > 0 &&
+                            ` · ${[item.brand, item.type, item.color, item.size].filter(Boolean).join(' / ')}`}
+                          {` · ${item.quantity} ${getUnitLabel(item)} in stock`}
+                        </p>
+                      </div>
+                      <span className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                        GHC {Number(item.unit_price ?? 0).toFixed(2)}{item.unit_of_measure === 'yard' ? ' / yard' : ''}
+                      </span>
+                    </button>
+                    {item.unit_of_measure === 'yard' && item.bundle_price != null && (
+                      <button
+                        onClick={() => addToCart(item, 'yard')}
+                        className="w-full flex justify-between items-center border-t border-gray-100 bg-slate-50 p-3 pl-8 text-left hover:bg-gray-100 dark:border-slate-800 dark:bg-slate-950 dark:hover:bg-slate-800"
+                      >
+                        <span>
+                          <span className="block text-sm font-medium text-slate-800 dark:text-slate-100">Sell {item.name} by yard</span>
+                          <span className="text-xs text-gray-500 dark:text-slate-400">
+                            Use bundle item stock · {item.quantity} yd available
+                          </span>
+                        </span>
+                        <span className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                          GHC {Number(item.unit_price ?? 0).toFixed(2)} / yd
+                        </span>
+                      </button>
+                    )}
+                    {item.unit_of_measure === 'yard' && item.bundle_price != null && (
+                      <button
+                        onClick={() => addToCart(item, 'bundle')}
+                        className="w-full flex justify-between items-center border-t border-gray-100 bg-slate-50 p-3 pl-8 text-left hover:bg-gray-100 dark:border-slate-800 dark:bg-slate-950 dark:hover:bg-slate-800"
+                      >
+                        <span>
+                          <span className="block text-sm font-medium text-slate-800 dark:text-slate-100">{item.name} Bundle</span>
+                          <span className="text-xs text-gray-500 dark:text-slate-400">
+                            100 yd · {item.quantity} yd in stock
+                          </span>
+                        </span>
+                        <span className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                          GHC {Number(item.bundle_price).toFixed(2)}
+                        </span>
+                      </button>
+                    )}
+                  </div>
                 ))}
               </div>
             )}
@@ -470,7 +534,14 @@ export default function PointOfSale() {
           {/* Staged Items Cart Table */}
           <div className="bg-white dark:bg-slate-900 rounded-lg border border-gray-200 dark:border-slate-800 p-4">
             <h3 className="text-sm font-semibold text-gray-900 dark:text-slate-100 mb-3">Staged Items</h3>
-            <Table>
+            <Table className="min-w-[900px] table-fixed">
+              <colgroup>
+                <col className="w-[34%]" />
+                <col className="w-[21%]" />
+                <col className="w-[22%]" />
+                <col className="w-[15%]" />
+                <col className="w-[8%]" />
+              </colgroup>
               <TableHeader>
                 <TableRow>
                   <TableHead>Catalog Product Line</TableHead>
@@ -501,10 +572,104 @@ export default function PointOfSale() {
                               </span>
                             )}
                           </div>
+                          <div className="mt-2">
+                            {discountItemId === line.item.id ? (
+                              <div className="space-y-2">
+                                <div className="flex flex-wrap gap-1">
+                                  {[0, ...Array.from({ length: 20 }, (_, index) => index + 1)].map((amount) => {
+                                    const available = amount === 0 || amount <= pricePerBaseUnit(line)
+                                    const selected = (line.selectedDiscountAmount ?? 0) === amount
+                                    return (
+                                      <button
+                                        key={amount}
+                                        type="button"
+                                        disabled={!available}
+                                        onClick={() => setCart((prev) => prev.map((current) =>
+                                          current.item.id === line.item.id
+                                            ? { ...current, selectedDiscountAmount: amount }
+                                            : current
+                                        ))}
+                                        className={`rounded border px-2 py-1 text-xs ${
+                                          selected
+                                            ? 'border-blue-600 bg-blue-600 text-white'
+                                            : 'border-gray-300 text-gray-700 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-40'
+                                        }`}
+                                      >
+                                        {amount === 0 ? 'None' : `GHC ${amount}`}
+                                      </button>
+                                    )
+                                  })}
+                                </div>
+                                <div className="flex gap-2">
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    onClick={() => {
+                                      const selectedAmount = line.selectedDiscountAmount ?? 0
+                                      setCart((prev) => prev.map((current) =>
+                                        current.item.id === line.item.id
+                                          ? {
+                                              ...current,
+                                              discountAmount: selectedAmount || undefined,
+                                              selectedDiscountAmount: undefined,
+                                            }
+                                          : current
+                                      ))
+                                      setDiscountItemId(null)
+                                    }}
+                                  >
+                                    Apply
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => {
+                                      setCart((prev) => prev.map((current) =>
+                                        current.item.id === line.item.id
+                                          ? { ...current, selectedDiscountAmount: undefined }
+                                          : current
+                                      ))
+                                      setDiscountItemId(null)
+                                    }}
+                                  >
+                                    Cancel
+                                  </Button>
+                                </div>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCart((prev) => prev.map((current) =>
+                                    current.item.id === line.item.id
+                                      ? { ...current, selectedDiscountAmount: current.discountAmount ?? 0 }
+                                      : current
+                                  ))
+                                  setDiscountItemId(line.item.id)
+                                }}
+                                className="text-xs font-medium text-blue-600 hover:text-blue-800"
+                              >
+                                {line.discountAmount
+                                  ? `Discount applied: GHC ${line.discountAmount} per unit · Change`
+                                  : 'Add discount'}
+                              </button>
+                            )}
+                          </div>
                         </div>
                       </TableCell>
                       <TableCell className="text-right">
-                        GHC {pricePerBaseUnit(line).toFixed(2)}
+                        {line.discountAmount ? (
+                          <>
+                            <span className="text-xs text-gray-400 line-through">
+                              GHC {pricePerBaseUnit(line).toFixed(2)}
+                            </span>
+                            <br />
+                            GHC {Math.max(0, pricePerBaseUnit(line) - line.discountAmount).toFixed(2)}
+                          </>
+                        ) : (
+                          <>GHC {pricePerBaseUnit(line).toFixed(2)}</>
+                        )}
                         <span className="text-xs text-gray-400 ml-1">
                           /{isYardItem(line.item)
                             ? line.sellMode === 'bundle'
@@ -516,65 +681,73 @@ export default function PointOfSale() {
                         </span>
                       </TableCell>
                       <TableCell className="text-right">
-                        {isYardItem(line.item) && (
-                          <Select
-                            value={line.sellMode ?? 'yard'}
-                            onValueChange={(value) => setCart((prev) => prev.map((current) =>
-                              current.item.id === line.item.id
-                                ? { ...current, quantity: 1, sellMode: value as CartLine['sellMode'] }
-                                : current
-                            ))}
-                          >
-                            <SelectTrigger className="mb-1 h-8 w-28 text-xs">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="yard">Yard</SelectItem>
-                              {isYardCutItem(line.item) && (
-                                <SelectItem value="cut">{line.item.cut_size_mm} mm cut</SelectItem>
-                              )}
-                              {Number(line.item.bundle_yards) > 0 && line.item.bundle_price != null && (
-                                <SelectItem value="bundle">Bundle ({line.item.bundle_yards} yd)</SelectItem>
-                              )}
-                            </SelectContent>
-                          </Select>
-                        )}
-                        {line.item.unit_type === 'weight' ? (
-                          <Input
-                            type="number"
-                            step={isYardItem(line.item)
-                              ? line.sellMode === 'yard' ? '0.01' : '1'
-                              : '0.01'}
-                            min="0"
-                            value={line.quantity}
-                            onChange={(e) => {
-                              const rawValue = Math.max(0, Number(e.target.value))
-                              const val = isYardItem(line.item) && line.sellMode !== 'yard' ? Math.trunc(rawValue) : rawValue
-                              setCart((prev) =>
-                                prev
-                                  .map((l) => (l.item.id === line.item.id ? { ...l, quantity: val } : l))
-                                  .filter((l) => l.quantity > 0)
-                              )
-                            }}
-                            className="w-20 text-right inline-block"
-                          />
-                        ) : (
-                          <div className="flex items-center justify-end gap-1">
-                            <button
-                              onClick={() => updateQty(line.item.id, -1)}
-                              className="p-1 text-gray-500 hover:text-gray-700"
+                        <div className="flex items-center justify-end gap-2">
+                          {isYardItem(line.item) && (
+                            <Select
+                              value={line.sellMode ?? 'yard'}
+                              onValueChange={(value) => setCart((prev) => prev.map((current) =>
+                                current.item.id === line.item.id
+                                  ? {
+                                      ...current,
+                                      quantity: 1,
+                                      sellMode: value as CartLine['sellMode'],
+                                      discountAmount: undefined,
+                                      selectedDiscountAmount: undefined,
+                                    }
+                                  : current
+                              ))}
                             >
-                              <Minus size={14} />
-                            </button>
-                            <span className="w-6 text-center text-sm">{line.quantity}</span>
-                            <button
-                              onClick={() => updateQty(line.item.id, 1)}
-                              className="p-1 text-gray-500 hover:text-gray-700"
-                            >
-                              <Plus size={14} />
-                            </button>
-                          </div>
-                        )}
+                              <SelectTrigger className="h-8 w-24 shrink-0 text-xs">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="yard">Yard</SelectItem>
+                                {isYardCutItem(line.item) && (
+                                  <SelectItem value="cut">{line.item.cut_size_mm} mm cut</SelectItem>
+                                )}
+                                {line.item.unit_of_measure === 'yard' && line.item.bundle_price != null && (
+                                  <SelectItem value="bundle">Bundle (100 yd)</SelectItem>
+                                )}
+                              </SelectContent>
+                            </Select>
+                          )}
+                          {line.item.unit_type === 'weight' ? (
+                            <Input
+                              type="number"
+                              step={isYardItem(line.item)
+                                ? line.sellMode === 'yard' ? '0.01' : '1'
+                                : '0.01'}
+                              min="0"
+                              value={line.quantity}
+                              onChange={(e) => {
+                                const rawValue = Math.max(0, Number(e.target.value))
+                                const val = isYardItem(line.item) && line.sellMode !== 'yard' ? Math.trunc(rawValue) : rawValue
+                                setCart((prev) =>
+                                  prev
+                                    .map((l) => (l.item.id === line.item.id ? { ...l, quantity: val } : l))
+                                    .filter((l) => l.quantity > 0)
+                                )
+                              }}
+                              className="w-16 shrink-0 text-right"
+                            />
+                          ) : (
+                            <div className="flex items-center justify-end gap-1">
+                              <button
+                                onClick={() => updateQty(line.item.id, -1)}
+                                className="p-1 text-gray-500 hover:text-gray-700"
+                              >
+                                <Minus size={14} />
+                              </button>
+                              <span className="w-6 text-center text-sm">{line.quantity}</span>
+                              <button
+                                onClick={() => updateQty(line.item.id, 1)}
+                                className="p-1 text-gray-500 hover:text-gray-700"
+                              >
+                                <Plus size={14} />
+                              </button>
+                            </div>
+                          )}
+                        </div>
                       </TableCell>
                       <TableCell className="text-right font-medium">
                         GHC {lineSubtotal(line).toFixed(2)}
@@ -596,9 +769,15 @@ export default function PointOfSale() {
             {cart.length > 0 && (
               <div className="mt-4 space-y-1 border-t border-gray-100 pt-3">
                 <div className="flex justify-between text-sm">
-                  <span className="text-gray-600">Basket Subtotal:</span>
+                  <span className="text-gray-600">Subtotal before discounts:</span>
                   <span className="font-medium">GHC {subtotal.toFixed(2)}</span>
                 </div>
+                {discountTotal > 0 && (
+                  <div className="flex justify-between text-sm text-green-700">
+                    <span>Item discounts:</span>
+                    <span>- GHC {discountTotal.toFixed(2)}</span>
+                  </div>
+                )}
                 <div className="flex justify-between text-sm font-bold">
                   <span className="text-gray-900">Grand Total Paid:</span>
                   <span className="text-lg">GHC {grandTotal.toFixed(2)}</span>
@@ -734,6 +913,55 @@ export default function PointOfSale() {
                 onChange={(event) => setDueDate(event.target.value)}
               />
               <p className="mt-1 text-xs text-slate-500">Credit sales require a verified customer and available credit.</p>
+            </div>
+          )}
+
+          {paymentStatus === 'Credit' && (
+            <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
+              <div className="flex gap-2">
+                <div className="flex-1">
+                  <Label htmlFor="credit-deposit" className="mb-1 block">Initial deposit (GHC)</Label>
+                  <Input
+                    id="credit-deposit"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    inputMode="decimal"
+                    placeholder="0.00"
+                    value={depositAmount}
+                    onChange={(event) => setDepositAmount(event.target.value)}
+                  />
+                </div>
+                <div className="w-32">
+                  <Label htmlFor="credit-deposit-method" className="mb-1 block">Paid by</Label>
+                  <select
+                    id="credit-deposit-method"
+                    className="h-8 w-full rounded-lg border border-input bg-background px-2 text-sm"
+                    value={depositMethod}
+                    onChange={(event) => setDepositMethod(event.target.value)}
+                  >
+                    <option>Cash</option>
+                    <option>Mobile Money</option>
+                  </select>
+                </div>
+              </div>
+              <div className="space-y-1 text-sm">
+                <div className="flex justify-between text-slate-600">
+                  <span>Total</span>
+                  <span>GHC {grandTotal.toFixed(2)}</span>
+                </div>
+                <div className="flex justify-between text-slate-600">
+                  <span>Initial deposit</span>
+                  <span>− GHC {depositValue.toFixed(2)}</span>
+                </div>
+                <div className="flex justify-between border-t border-slate-200 pt-1 font-semibold text-slate-900">
+                  <span>Balance left to pay</span>
+                  <span>GHC {balanceLeft.toFixed(2)}</span>
+                </div>
+              </div>
+              {depositValue > 0 && depositValue >= grandTotal - 0.001 && (
+                <p className="text-xs text-rose-600">The deposit must be less than the total. For a full payment use Cash or Mobile Money.</p>
+              )}
             </div>
           )}
 

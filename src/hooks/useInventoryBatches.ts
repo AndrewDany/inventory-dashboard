@@ -12,11 +12,24 @@ export interface BatchStockRow {
   inventory_batches: InventoryBatch
 }
 
+interface InventoryBatchResponse {
+  id: string
+  sku: string
+  inventory_item_id: string | null
+  batch_code: string
+  expiry_date: string | null
+  received_date: string
+  location_id?: string | null
+  on_hand_quantity?: number | string | null
+  unit_cost?: number | string | null
+  updated_at?: string | null
+}
+
 export function useInventoryBatches(sku?: string, locationId?: string) {
   return useQuery({
     queryKey: ['inventory_batches', sku ?? 'all', locationId ?? 'all'],
     queryFn: async (): Promise<BatchStockRow[]> => {
-      const data = await api.get<any[]>('/batches')
+      const data = await api.get<InventoryBatchResponse[]>('/batches')
       let items = (data || []).map((b) => ({
         id: b.id,
         batch_id: b.id,

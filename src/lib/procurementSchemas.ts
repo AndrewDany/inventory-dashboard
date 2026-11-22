@@ -3,7 +3,7 @@ import { z } from 'zod'
 export const poLineItemSchema = z.object({
   sku: z.string().min(1, 'SKU is required'),
   inventory_item_id: z.string().optional(),
-  quantity_ordered: z.coerce.number().int().min(1, 'Quantity must be at least 1'),
+  quantity_ordered: z.coerce.number().positive('Quantity must be greater than 0'),
   unit_cost: z.coerce.number().min(0).optional(),
 })
 
@@ -43,7 +43,8 @@ export const adjustmentSchema = z.object({
   notes: z.string().optional(),
 })
 
-export type AdjustmentFormValues = z.infer<typeof adjustmentSchema>
+export type AdjustmentFormInput = z.input<typeof adjustmentSchema>
+export type AdjustmentFormValues = z.output<typeof adjustmentSchema>
 
 export const preOrderSchema = z
   .object({

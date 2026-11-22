@@ -4,22 +4,40 @@ import { api } from '../lib/apiClient'
 import type { Expense } from '../types/expense'
 import type { ExpenseFormValues } from '../lib/expenseSchema'
 
+interface ExpenseResponse {
+  id: string
+  description?: string | null
+  label?: string | null
+  category: Expense['category']
+  amount: number | string
+  date?: string | null
+  expense_date?: string | null
+  notes?: string | null
+  location_id?: string | null
+  created_by: string
+  created_at: string
+}
+
+function getExpenseDate(expense: ExpenseResponse): string {
+  return expense.date || expense.expense_date || ''
+}
+
 export function useExpenses(limit = 100) {
   return useQuery({
     queryKey: ['expenses', limit],
     queryFn: async (): Promise<Expense[]> => {
-      const data = await api.get<any[]>('/expenses')
+      const data = await api.get<ExpenseResponse[]>('/expenses')
       return (data || []).map((e) => ({
         id: e.id,
         label: e.description || e.label || 'Expense',
         category: e.category,
         amount: Number(e.amount || 0),
-        expense_date: e.date || e.expense_date,
+        expense_date: getExpenseDate(e),
         notes: e.notes || null,
         location_id: e.location_id || null,
         created_by: e.created_by,
         created_at: e.created_at,
-      })) as Expense[]
+      }))
     },
   })
 }
@@ -73,20 +91,20 @@ export function useExpensesInRange(start: string, end: string) {
   return useQuery({
     queryKey: ['expenses', start, end],
     queryFn: async (): Promise<Expense[]> => {
-      const data = await api.get<any[]>('/expenses')
+      const data = await api.get<ExpenseResponse[]>('/expenses')
       return (data || [])
-        .filter((e) => (e.date || e.expense_date) >= start && (e.date || e.expense_date) <= end)
+        .filter((e) => getExpenseDate(e) >= start && getExpenseDate(e) <= end)
         .map((e) => ({
           id: e.id,
           label: e.description || e.label || 'Expense',
           category: e.category,
           amount: Number(e.amount || 0),
-          expense_date: e.date || e.expense_date,
+          expense_date: getExpenseDate(e),
           notes: e.notes || null,
           location_id: e.location_id || null,
           created_by: e.created_by,
           created_at: e.created_at,
-        })) as Expense[]
+        }))
     },
   })
 }

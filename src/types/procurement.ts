@@ -3,7 +3,7 @@ import { z } from 'zod'
 export const poLineItemSchema = z.object({
   sku: z.string().min(1, 'SKU is required'),
   inventory_item_id: z.string().optional(),
-  quantity_ordered: z.coerce.number().int().min(1, 'Quantity must be at least 1'),
+  quantity_ordered: z.coerce.number().positive('Quantity must be greater than 0'),
   unit_cost: z.coerce.number().min(0).optional(),
 })
 
@@ -103,6 +103,7 @@ export interface SalesOrderItem {
   quantity_ordered: number
   quantity_shipped: number
   unit_price: number | null
+  discount_amount?: number | null
   currency: string | null
 }
 

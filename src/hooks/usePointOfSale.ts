@@ -9,9 +9,12 @@ export interface CartLine {
   item: InventoryItem
   quantity: number
   sellMode?: 'box' | 'piece' | 'yard' | 'bundle' | 'cut'
+  discountAmount?: number
+  selectedDiscountAmount?: number
 }
 
 export const MM_PER_YARD = 914.4
+export const YARDS_PER_BUNDLE = 100
 
 export function isYardItem(item: InventoryItem): boolean {
   return item.unit_of_measure === 'yard'
@@ -36,7 +39,7 @@ export function basePieceQuantity(line: CartLine): number {
 export function stockQuantity(line: CartLine): number {
   if (!isYardItem(line.item)) return basePieceQuantity(line)
   const yardQuantity = line.sellMode === 'bundle'
-    ? line.quantity * Number(line.item.bundle_yards ?? 0)
+    ? line.quantity * YARDS_PER_BUNDLE
     : line.sellMode === 'cut'
       ? line.quantity * Number(line.item.cut_size_mm ?? 0) / MM_PER_YARD
       : line.quantity
@@ -61,7 +64,7 @@ export function pricePerBaseUnit(line: CartLine): number {
 }
 
 export function lineSubtotal(line: CartLine): number {
-  return line.quantity * pricePerBaseUnit(line)
+  return line.quantity * Math.max(0, pricePerBaseUnit(line) - (line.discountAmount ?? 0))
 }
 
 export function invoiceUnitLabel(line: CartLine): string {
@@ -77,6 +80,13 @@ export function invoiceUnitLabel(line: CartLine): string {
   return 'unit'
 }
 
+function creditNote(total: number, deposit: number, dueDate: string): string {
+  const balance = Math.max(0, total - deposit)
+  return deposit > 0
+    ? `Credit due ${dueDate} · Initial deposit GHC ${deposit.toFixed(2)} · Balance GHC ${balance.toFixed(2)}`
+    : `Credit due ${dueDate} · Balance GHC ${balance.toFixed(2)}`
+}
+
 interface CheckoutInput {
   cart: CartLine[]
   invoiceCount: number
@@ -87,6 +97,8 @@ interface CheckoutInput {
   shippingAddress?: string
   paymentStatus: string
   dueDate?: string
+  depositAmount?: number
+  depositMethod?: string
   companyName: string
 }
 
@@ -104,6 +116,8 @@ export function usePointOfSaleCheckout() {
       shippingAddress,
       paymentStatus,
       dueDate,
+      depositAmount,
+      depositMethod,
       companyName,
     }: CheckoutInput): Promise<{ invoiceData: InvoiceData; invoiceNumber: string; shareText: string }> => {
       const user = getStoredUser<AuthUser>()
@@ -115,6 +129,8 @@ export function usePointOfSaleCheckout() {
         shipping_address: shippingAddress,
         payment_method: paymentStatus,
         due_date: dueDate,
+        deposit_amount: depositAmount,
+        deposit_method: depositMethod,
         location_id: locationId,
         items: cart.map((line) => ({
           id: line.item.id,
@@ -122,6 +138,7 @@ export function usePointOfSaleCheckout() {
           name: line.item.name,
           quantity: isYardItem(line.item) ? line.quantity : stockQuantity(line),
           unit_price: pricePerBaseUnit(line),
+          discount_amount: line.discountAmount ?? 0,
           sale_unit: line.sellMode ?? 'unit',
         })),
       }
@@ -141,7 +158,7 @@ export function usePointOfSaleCheckout() {
         processedBy: user?.email ?? undefined,
         paymentStatus,
         note: paymentStatus === 'Credit' && dueDate
-          ? `Credit due ${dueDate} · Balance GHC ${cart.reduce((sum, line) => sum + lineSubtotal(line), 0).toFixed(2)}`
+          ? creditNote(cart.reduce((sum, line) => sum + lineSubtotal(line), 0), depositAmount ?? 0, dueDate)
           : undefined,
         companyName,
         items: cart.map((line) => ({
@@ -149,6 +166,7 @@ export function usePointOfSaleCheckout() {
           name: line.item.name,
           quantity: line.quantity,
           unitPrice: pricePerBaseUnit(line),
+          discountAmount: line.discountAmount ?? 0,
           unitLabel: invoiceUnitLabel(line),
         })),
       }

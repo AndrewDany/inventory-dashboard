@@ -3,6 +3,7 @@ import { z } from 'zod'
 const baseReturnSchema = z.object({
   return_type: z.enum(['customer_return', 'damaged_stock', 'supplier_return']),
   sku: z.string().min(1, 'SKU is required'),
+  replacement_sku: z.string().optional(),
   inventory_item_id: z.string().optional(),
   location_id: z.string().min(1, 'Location is required'),
   quantity: z.coerce.number().min(0.001, 'Quantity must be greater than 0'),
@@ -44,6 +45,14 @@ export const returnSchema = baseReturnSchema.superRefine((data, ctx) => {
       path: ['refund_amount'],
     })
   }
+  if (data.resolution === 'replace' && !data.replacement_sku?.trim()) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Select the replacement item',
+      path: ['replacement_sku'],
+    })
+  }
 })
 
-export type ReturnFormValues = z.infer<typeof baseReturnSchema>
+export type ReturnFormInput = z.input<typeof returnSchema>
+export type ReturnFormValues = z.output<typeof returnSchema>

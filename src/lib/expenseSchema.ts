@@ -9,4 +9,5 @@ export const expenseSchema = z.object({
   location_id: z.string().optional(),
 })
 
-export type ExpenseFormValues = z.infer<typeof expenseSchema>
+export type ExpenseFormInput = z.input<typeof expenseSchema>
+export type ExpenseFormValues = z.output<typeof expenseSchema>

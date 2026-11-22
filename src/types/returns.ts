@@ -4,6 +4,7 @@ export interface ReturnRecord {
   return_type: 'customer_return' | 'damaged_stock' | 'supplier_return'
   inventory_item_id: string | null
   sku: string
+  replacement_sku: string | null
   location_id: string
   quantity: number
   unit_cost: number | null

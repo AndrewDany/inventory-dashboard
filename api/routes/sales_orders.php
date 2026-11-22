@@ -322,8 +322,14 @@ function handlePosCheckout(PDO $pdo, string $method): void
     $paymentMethod = trim((string)($input['payment_method'] ?? 'Cash'));
     $dueDate = trim((string)($input['due_date'] ?? '')) ?: null;
     $notes = $input['notes'] ?? 'POS Sale';
+    // Optional initial deposit, only meaningful for credit sales.
+    $depositAmount = round((float)($input['deposit_amount'] ?? 0), 2);
+    $depositMethod = trim((string)($input['deposit_method'] ?? 'Cash'));
+    if (!in_array($depositMethod, ['Cash', 'Mobile Money'], true)) $depositMethod = 'Cash';
 
     if (count($items) === 0) jsonError('Cart is empty', 400);
+    if ($depositAmount < 0) jsonError('Initial deposit cannot be negative', 400);
+    if ($paymentMethod !== 'Credit') $depositAmount = 0.0;
     if (!in_array($paymentMethod, ['Cash', 'Mobile Money', 'Credit'], true)) jsonError('Invalid payment method', 400);
     if ($customerPhone !== '' && !preg_match('/^\d{10}$/', $customerPhone)) jsonError('Phone number must contain exactly 10 digits', 400);
     if ($customerEmail !== null && !filter_var($customerEmail, FILTER_VALIDATE_EMAIL)) jsonError('A valid email address is required', 400);
@@ -387,7 +393,15 @@ function handlePosCheckout(PDO $pdo, string $method): void
             $saleQty = (float)($line['quantity'] ?? 1);
             $qty = $saleQty;
             $price = (float)($line['unit_price'] ?? 0.00);
+            $discountInput = $line['discount_amount'] ?? 0;
+            if (!is_numeric($discountInput)) {
+                throw new Exception("Invalid discount for {$sku}; choose a whole amount from GHC 1 to GHC 20");
+            }
+            $discountAmount = (float)$discountInput;
             $saleUnit = (string)($line['sale_unit'] ?? 'unit');
+            if (!is_finite($discountAmount) || $discountAmount < 0 || $discountAmount > 20 || abs($discountAmount - round($discountAmount)) > 0.000001) {
+                throw new Exception("Invalid discount for {$sku}; choose a whole amount from GHC 1 to GHC 20");
+            }
             if ($saleQty <= 0) {
                 throw new Exception("Invalid quantity for {$sku}");
             }
@@ -400,13 +414,13 @@ function handlePosCheckout(PDO $pdo, string $method): void
                 $itemId = $stockItem['id'];
                 if ($stockItem['unit_of_measure'] === 'yard') {
                     if ($saleUnit === 'bundle') {
-                        if ((float)$stockItem['bundle_yards'] <= 0 || $stockItem['bundle_price'] === null) {
-                            throw new Exception("{$sku} is missing its bundle size or price");
+                        if ($stockItem['bundle_price'] === null) {
+                            throw new Exception("{$sku} is missing its bundle price");
                         }
                         if (abs($saleQty - round($saleQty)) > 0.000001) {
                             throw new Exception("{$sku} bundles must be sold in whole numbers");
                         }
-                        $qty = round($saleQty * (float)$stockItem['bundle_yards'], 6);
+                            $qty = round($saleQty * 100, 6);
                         $price = (float)$stockItem['bundle_price'];
                     } elseif ($saleUnit === 'cut') {
                         if ((float)$stockItem['cut_size_mm'] <= 0) {
@@ -435,6 +449,10 @@ function handlePosCheckout(PDO $pdo, string $method): void
             if ($qty <= 0) {
                 throw new Exception("Invalid stock quantity for {$sku}");
             }
+            if ($discountAmount > $price) {
+                throw new Exception("Discount cannot exceed the unit price for {$sku}");
+            }
+            $price = round($price - $discountAmount, 2);
             $totalSale += $saleQty * $price;
 
             // Decrement FIFO batches, tracking real weighted-average cost
@@ -462,10 +480,10 @@ function handlePosCheckout(PDO $pdo, string $method): void
 
             // Insert sales order item WITH real per-sale cost captured
             $itemStmt = $pdo->prepare('
-                INSERT INTO sales_order_items (id, so_id, sku, inventory_item_id, quantity_ordered, quantity_shipped, unit_price, sale_unit, unit_cost)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO sales_order_items (id, so_id, sku, inventory_item_id, quantity_ordered, quantity_shipped, unit_price, discount_amount, sale_unit, unit_cost)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ');
-            $itemStmt->execute([generateUuid(), $soId, $sku, $itemId, $saleQty, $saleQty, $price, $saleUnit, $weightedUnitCost]);
+            $itemStmt->execute([generateUuid(), $soId, $sku, $itemId, $saleQty, $saleQty, $price, $discountAmount, $saleUnit, $weightedUnitCost]);
 
             // Decrement inventory item quantity
             if ($itemId) {
@@ -517,9 +535,20 @@ function handlePosCheckout(PDO $pdo, string $method): void
             if ($customerCreditLimit <= 0) {
                 throw new Exception('Set a positive credit limit for this customer before making a credit sale');
             }
-            if (round($existingCustomerBalance + $totalSale, 2) > round($customerCreditLimit, 2)) {
+            if ($depositAmount >= round($totalSale, 2)) {
+                throw new Exception('The initial deposit must be less than the sale total. Use Cash or Mobile Money for a full payment.');
+            }
+            // Only the part not paid up front counts against the credit limit.
+            $creditBalance = round($totalSale - $depositAmount, 2);
+            if (round($existingCustomerBalance + $creditBalance, 2) > round($customerCreditLimit, 2)) {
                 $available = max(0, round($customerCreditLimit - $existingCustomerBalance, 2));
                 throw new Exception("Credit limit exceeded. Available credit: GHC {$available}");
+            }
+            if ($depositAmount > 0) {
+                $updateDeposit = $pdo->prepare('UPDATE sales_orders SET amount_paid = ? WHERE id = ?');
+                $updateDeposit->execute([$depositAmount, $soId]);
+                $depositStmt = $pdo->prepare('INSERT INTO sales_order_payments (id, so_id, amount, payment_method, received_by) VALUES (?, ?, ?, ?, ?)');
+                $depositStmt->execute([generateUuid(), $soId, $depositAmount, $depositMethod . ' (initial deposit)', $auth['email'] ?? 'system']);
             }
         } else {
             $updateTotal = $pdo->prepare('UPDATE sales_orders SET amount_paid = ? WHERE id = ?');
@@ -547,6 +576,8 @@ function handlePosCheckout(PDO $pdo, string $method): void
             'total_amount' => $totalSale,
             'customer_name' => $customerName,
             'payment_method' => $paymentMethod,
+            'deposit_amount' => $depositAmount,
+            'balance_due' => $paymentMethod === 'Credit' ? round($totalSale - $depositAmount, 2) : 0,
             'created_at' => date('Y-m-d H:i:s')
         ], 200, 'Sale completed successfully');
     } catch (Exception $e) {

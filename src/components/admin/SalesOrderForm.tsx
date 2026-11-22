@@ -1,4 +1,5 @@
-import { useForm, useFieldArray } from 'react-hook-form'
+import { useState } from 'react'
+import { useForm, useFieldArray, useWatch } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -24,6 +25,7 @@ type SalesOrderFormProps = {
 }
 
 export default function SalesOrderForm({ onClose }: SalesOrderFormProps) {
+  const [newOrderNumber] = useState(() => `SO-${Date.now().toString().slice(-8)}`)
   const createSO = useCreateSalesOrder()
   const { data: inventoryItems = [] } = useInventory()
 
@@ -31,20 +33,19 @@ export default function SalesOrderForm({ onClose }: SalesOrderFormProps) {
     register,
     control,
     handleSubmit,
-    watch,
     setValue,
     formState: { errors, isSubmitting },
   } = useForm<SalesOrderFormInput, unknown, SalesOrderFormValues>({
     resolver: zodResolver(salesOrderSchema),
     defaultValues: {
-      so_number: `SO-${Date.now().toString().slice(-8)}`,
+      so_number: newOrderNumber,
       notes: '',
       items: [{ sku: '', quantity_ordered: 1, unit_price: 0 }],
     },
   })
 
   const { fields, append, remove } = useFieldArray({ control, name: 'items' })
-  const items = watch('items')
+  const items = useWatch({ control, name: 'items' }) ?? []
 
   const total = items.reduce((sum, item) => {
     const qty = Number(item.quantity_ordered) || 0

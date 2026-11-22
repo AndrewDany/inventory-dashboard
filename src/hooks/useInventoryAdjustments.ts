@@ -42,3 +42,25 @@ export function useApplyInventoryAdjustment() {
     },
   })
 }
+
+type UpdateAdjustmentInput = Omit<ApplyAdjustmentInput, 'inventory_item_id' | 'batch_id'>
+
+export function useUpdateInventoryAdjustment() {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: async ({ id, ...input }: UpdateAdjustmentInput & { id: string }) => {
+      return await api.put(`/adjustments/${id}`, input)
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['inventory_adjustments'] })
+      queryClient.invalidateQueries({ queryKey: ['inventory_items'] })
+      queryClient.invalidateQueries({ queryKey: ['stock_movements'] })
+      queryClient.invalidateQueries({ queryKey: ['inventory_batches'] })
+      toast.success('Adjustment updated')
+    },
+    onError: (error: Error) => {
+      toast.error(`Failed to update adjustment: ${error.message}`)
+    },
+  })
+}

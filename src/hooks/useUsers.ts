@@ -3,11 +3,13 @@ import { toast } from 'sonner'
 import { api } from '../lib/apiClient'
 import type { Profile } from '../types/profile'
 
+type UserResponse = Omit<Profile, 'status'> & { status?: string | null }
+
 export function useUsers() {
   return useQuery({
     queryKey: ['users'],
     queryFn: async (): Promise<Profile[]> => {
-      const data = await api.get<any[]>('/users')
+      const data = await api.get<UserResponse[]>('/users')
       return (data || []).map((u) => ({
         id: u.id,
         email: u.email,

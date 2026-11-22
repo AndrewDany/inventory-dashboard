@@ -6,7 +6,6 @@ import { useLocations } from '../../hooks/useLocations'
 import { Button } from '@/components/ui/button'
 import { StatusBadge } from '@/components/ui/status-badge'
 import {
-  Table,
   TableBody,
   TableCell,
   TableHead,
@@ -113,8 +112,9 @@ export default function SalesOrdersTable() {
 
   return (
     <div>
-      <Table>
-        <TableHeader>
+      <div className="max-h-[65vh] overflow-auto rounded-lg border border-slate-100">
+      <table data-slot="table" className="w-full min-w-[760px] caption-bottom text-sm">
+        <TableHeader className="sticky top-0 z-10 bg-white shadow-[0_1px_0_0_#e2e8f0] dark:bg-slate-900">
           <TableRow>
             <TableHead>SO Number</TableHead>
             <TableHead>Status</TableHead>
@@ -178,7 +178,8 @@ export default function SalesOrdersTable() {
             </React.Fragment>
           ))}
         </TableBody>
-      </Table>
+      </table>
+      </div>
 
       {shippingSO && (
         <Modal title="Fulfill Sales Order" onClose={() => { setShippingSO(null); setShipLocationId('') }}>

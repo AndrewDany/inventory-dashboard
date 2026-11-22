@@ -24,15 +24,19 @@ import UsagePanel from '../components/dashboard/UsagePanel'
 import { useLanguage } from '@/contexts/LanguageContext'
 import StaffDashboard from './StaffDashboard'
 import LocationForm from '../components/admin/LocationForm'
+import type { Profile } from '../types/profile'
 
 export default function Dashboard() {
-  const { t } = useLanguage()
   const { data: profile } = useProfile()
-
   if (profile?.role === 'staff') {
     return <StaffDashboard />
   }
 
+  return <DashboardContent profile={profile} />
+}
+
+function DashboardContent({ profile }: { profile: Profile | undefined }) {
+  const { t } = useLanguage()
   const { data: items, isLoading, error } = useInventory()
   const { data: monthlyFinancials } = useMonthlyFinancials()
   const deleteItem = useDeleteInventoryItem()

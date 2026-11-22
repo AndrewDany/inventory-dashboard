@@ -23,4 +23,6 @@ function createMissingSupabaseProxy() {
 
 export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey)
 export const supabase =
-  isSupabaseConfigured ? createClient(supabaseUrl, supabaseAnonKey) : (createMissingSupabaseProxy() as any)
+  isSupabaseConfigured
+    ? createClient(supabaseUrl, supabaseAnonKey)
+    : (createMissingSupabaseProxy() as ReturnType<typeof createClient>)

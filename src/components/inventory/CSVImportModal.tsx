@@ -58,7 +58,7 @@ export default function CSVImportModal({ onClose }: { onClose: () => void }) {
           {file ? file.name : 'Click to select CSV file'}
         </p>
         <p className="text-xs text-gray-500 mt-1">
-          Required columns: name, sku — Optional: quantity, unit_cost, unit_price, category, type, brand, color, size, reorder_level, supplier
+          Required: name. Leave SKU blank or omit it to generate SKUs automatically. Optional: quantity, unit_cost, unit_price, category, type, brand, color, size, reorder_level, supplier
         </p>
       </div>
 
@@ -97,7 +97,7 @@ export default function CSVImportModal({ onClose }: { onClose: () => void }) {
               {rows.slice(0, 50).map((row, i) => (
                 <tr key={i} className="border-t border-gray-100">
                   <td className="px-3 py-2 font-medium">{row.name}</td>
-                  <td className="px-3 py-2 text-gray-500 font-mono">{row.sku}</td>
+                  <td className="px-3 py-2 text-gray-500 font-mono">{row.sku || 'Generated on import'}</td>
                   <td className="px-3 py-2 text-gray-600">{row.type || '—'}</td>
                   <td className="px-3 py-2 text-gray-600">{row.brand || '—'}</td>
                   <td className="px-3 py-2 text-gray-600">{row.color || '—'}</td>

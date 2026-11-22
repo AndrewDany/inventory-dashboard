@@ -1,6 +1,6 @@
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
-import { expenseSchema, type ExpenseFormValues } from '../../lib/expenseSchema'
+import { expenseSchema, type ExpenseFormInput, type ExpenseFormValues } from '../../lib/expenseSchema'
 import { useAddExpense } from '../../hooks/useExpenses'
 import { EXPENSE_CATEGORIES } from '../../types/expense'
 import { Input } from '@/components/ui/input'
@@ -13,12 +13,12 @@ export default function ExpenseForm({ onClose }: { onClose: () => void }) {
 
   const {
     register,
+    control,
     handleSubmit,
     setValue,
-    watch,
     formState: { errors, isSubmitting },
-  } = useForm<ExpenseFormValues>({
-    resolver: zodResolver(expenseSchema) as any,
+  } = useForm<ExpenseFormInput, unknown, ExpenseFormValues>({
+    resolver: zodResolver(expenseSchema),
     defaultValues: {
       label: '',
       category: 'other',
@@ -29,7 +29,7 @@ export default function ExpenseForm({ onClose }: { onClose: () => void }) {
     },
   })
 
-  const category = watch('category')
+  const category = useWatch({ control, name: 'category' })
 
   async function onSubmit(values: ExpenseFormValues) {
     await addExpense.mutateAsync(values)

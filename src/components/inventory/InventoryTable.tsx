@@ -8,7 +8,7 @@ import {
   createColumnHelper,
   type SortingState,
 } from '@tanstack/react-table'
-import { Image as ImageIcon, ScanLine } from 'lucide-react'
+import { ArrowDownAZ, ArrowUpAZ, Image as ImageIcon, ScanLine } from 'lucide-react'
 const BarcodeScanner = lazy(() => import('./BarcodeScanner'))
 import { useLocations } from '../../hooks/useLocations'
 import { Input } from '@/components/ui/input'
@@ -44,6 +44,7 @@ export default function InventoryTable({
   const [sorting, setSorting] = useState<SortingState>([])
   const [search, setSearch] = useState('')
   const [categoryFilter, setCategoryFilter] = useState<string | null>(null)
+  const [categorySortDirection, setCategorySortDirection] = useState<'asc' | 'desc'>('asc')
   const [showScanner, setShowScanner] = useState(false)
   const { data: locations } = useLocations()
 
@@ -54,8 +55,12 @@ export default function InventoryTable({
 
   const categories = useMemo(() => {
     const unique = new Set(items.map((i) => canonicalCategory(i.category)).filter(Boolean))
-    return Array.from(unique) as string[]
-  }, [items])
+    return (Array.from(unique) as string[]).sort((a, b) =>
+      categorySortDirection === 'asc'
+        ? a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true })
+        : b.localeCompare(a, undefined, { sensitivity: 'base', numeric: true })
+    )
+  }, [items, categorySortDirection])
 
   const filteredItems = useMemo(() => {
     const q = search.toLowerCase()
@@ -99,8 +104,8 @@ export default function InventoryTable({
           return (
             <div>
               <div>{info.getValue()}</div>
-              {item.unit_of_measure === 'yard' && item.bundle_yards != null && (
-                <div className="text-[10px] text-slate-500">1 yard</div>
+              {item.unit_of_measure === 'yard' && item.bundle_price != null && (
+                <div className="text-[10px] text-slate-500">1 bundle = 100 yd</div>
               )}
             </div>
           )
@@ -218,6 +223,16 @@ export default function InventoryTable({
           >
             <ScanLine size={16} />
           </Button>
+          <Button
+            variant="outline"
+            size="icon"
+            className="h-9 w-9 shrink-0"
+            onClick={() => setCategorySortDirection((direction) => direction === 'asc' ? 'desc' : 'asc')}
+            title={categorySortDirection === 'asc' ? 'Categories A to Z' : 'Categories Z to A'}
+            aria-label={`Category order: ${categorySortDirection === 'asc' ? 'ascending' : 'descending'}. Click to reverse`}
+          >
+            {categorySortDirection === 'asc' ? <ArrowDownAZ size={16} /> : <ArrowUpAZ size={16} />}
+          </Button>
           <Select value={categoryFilter ?? 'all'} onValueChange={(v) => setCategoryFilter(v === 'all' ? null : v)}>
             <SelectTrigger className="h-9 w-36 text-xs shrink-0">
               <SelectValue placeholder="All Categories" />
@@ -268,12 +283,12 @@ export default function InventoryTable({
             {table.getRowModel().rows.map((row) => {
               const item = row.original
               const hasBundlePricing = item.unit_of_measure === 'yard'
-                && item.bundle_yards != null
+                && item.bundle_price != null
                 && (item.bundle_price != null || item.bundle_cost != null)
               const bundleCost = item.bundle_cost != null
                 ? Number(item.bundle_cost)
                 : item.unit_cost != null && item.bundle_yards != null
-                  ? Number(item.unit_cost) * Number(item.bundle_yards)
+                  ? Number(item.unit_cost) * 100
                   : null
 
               return (
@@ -306,6 +321,24 @@ export default function InventoryTable({
                           return (
                             <TableCell key={cell.id} className="py-2 text-xs whitespace-nowrap">
                               {item.bundle_price == null ? '—' : `GHC ${Number(item.bundle_price).toFixed(2)}`}
+                            </TableCell>
+                          )
+                        }
+                        if (cell.column.id === 'actions') {
+                          return (
+                            <TableCell key={cell.id} className="py-2 text-xs whitespace-nowrap">
+                              {isAdmin ? (
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => onEdit(item)}
+                                  aria-label={`Edit ${item.name} bundle`}
+                                >
+                                  Edit Bundle
+                                </Button>
+                              ) : (
+                                <span className="text-gray-400">—</span>
+                              )}
                             </TableCell>
                           )
                         }

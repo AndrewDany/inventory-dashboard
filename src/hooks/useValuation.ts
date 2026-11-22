@@ -3,11 +3,18 @@ import { toast } from 'sonner'
 import { api } from '../lib/apiClient'
 import type { ValuationRun } from '../types/procurement'
 
+interface ValuationResponse {
+  calculated_at?: string | null
+  retail_valuation?: number | string | null
+  cost_valuation?: number | string | null
+  total_units?: number | string | null
+}
+
 export function useValuationRuns() {
   return useQuery({
     queryKey: ['valuation_runs'],
     queryFn: async (): Promise<ValuationRun[]> => {
-      const data = await api.get<any>('/financials/valuation')
+      const data = await api.get<ValuationResponse>('/financials/valuation')
       return [
         {
           id: 'v-latest',
@@ -34,7 +41,7 @@ export function useRecomputeValuation() {
 
   return useMutation({
     mutationFn: async (): Promise<ValuationResult> => {
-      const data = await api.get<any>('/financials/valuation')
+      const data = await api.get<ValuationResponse>('/financials/valuation')
       return {
         success: true,
         run_id: 'val-' + Date.now(),

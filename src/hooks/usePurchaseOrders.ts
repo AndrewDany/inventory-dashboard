@@ -7,11 +7,16 @@ export interface PurchaseOrderWithItems extends PurchaseOrder {
   purchase_order_items: PurchaseOrderItem[]
 }
 
+interface PurchaseOrderResponse extends PurchaseOrder {
+  items?: PurchaseOrderItem[] | null
+  purchase_order_items?: PurchaseOrderItem[] | null
+}
+
 export function usePurchaseOrders() {
   return useQuery({
     queryKey: ['purchase_orders'],
     queryFn: async (): Promise<PurchaseOrderWithItems[]> => {
-      const data = await api.get<any[]>('/purchase-orders')
+      const data = await api.get<PurchaseOrderResponse[]>('/purchase-orders')
       return (data || []).map((po) => ({
         ...po,
         purchase_order_items: po.items || po.purchase_order_items || [],
@@ -41,6 +46,23 @@ export function useCreatePurchaseOrder() {
     },
     onError: (error: Error) => {
       toast.error(`Failed to create purchase order: ${error.message}`)
+    },
+  })
+}
+
+export function useUpdatePurchaseOrder() {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: async ({ id, ...input }: CreatePOInput & { id: string }) => {
+      return await api.put(`/purchase-orders/${id}`, input)
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['purchase_orders'] })
+      queryClient.invalidateQueries({ queryKey: ['budget'] })
+    },
+    onError: (error: Error) => {
+      toast.error(`Failed to update purchase order: ${error.message}`)
     },
   })
 }

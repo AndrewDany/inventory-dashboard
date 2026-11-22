@@ -1,7 +1,7 @@
-import { useForm, type FieldValues } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
-import { returnSchema, type ReturnFormValues } from '../../lib/returnSchema'
-import { useCreateReturn } from '../../hooks/useReturns'
+import { returnSchema, type ReturnFormInput, type ReturnFormValues } from '../../lib/returnSchema'
+import { useCreateReturn, useUpdateReturn } from '../../hooks/useReturns'
 import { useLocations } from '../../hooks/useLocations'
 import { useSuppliers } from '../../hooks/useSuppliers'
 import { useInventory } from '../../hooks/useInventory'
@@ -12,34 +12,60 @@ import {
   RESOLUTION_OPTION_DESCRIPTIONS,
   REASON_LABELS,
 } from '../../types/returns'
+import type { ReturnRecord } from '../../types/returns'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 
-export default function ReturnForm({ onClose }: { onClose: () => void }) {
+export default function ReturnForm({
+  onClose,
+  returnRecord,
+}: {
+  onClose: () => void
+  returnRecord?: ReturnRecord
+}) {
   const { data: locations } = useLocations()
   const { data: suppliers } = useSuppliers()
   const { data: inventoryItems = [] } = useInventory()
   const createReturn = useCreateReturn()
+  const updateReturn = useUpdateReturn()
 
   const {
     register,
+    control,
+    getValues,
     handleSubmit,
     setValue,
-    watch,
     formState: { errors, isSubmitting },
-  } = useForm({
+  } = useForm<ReturnFormInput, unknown, ReturnFormValues>({
     resolver: zodResolver(returnSchema),
-    defaultValues: { return_type: 'customer_return', reason: 'damaged' },
+    defaultValues: returnRecord
+      ? {
+          return_type: returnRecord.return_type,
+          sku: returnRecord.sku,
+          replacement_sku: returnRecord.replacement_sku ?? returnRecord.sku,
+          inventory_item_id: returnRecord.inventory_item_id ?? undefined,
+          location_id: returnRecord.location_id,
+          quantity: returnRecord.quantity,
+          unit_cost: returnRecord.unit_cost ?? undefined,
+          refund_amount: returnRecord.refund_amount ?? undefined,
+          reason: returnRecord.reason,
+          resolution: returnRecord.resolution,
+          supplier_id: returnRecord.supplier_id ?? undefined,
+          customer_name: returnRecord.customer_name ?? undefined,
+          notes: returnRecord.notes ?? undefined,
+        }
+      : { return_type: 'customer_return', reason: 'damaged', replacement_sku: '' },
   })
 
-  const returnType = watch('return_type') as ReturnFormValues['return_type']
-  const locationId = watch('location_id')
-  const supplierId = watch('supplier_id')
-  const resolution = watch('resolution')
-  const reason = watch('reason')
-  const inventoryItemId = watch('inventory_item_id')
+  const returnType = useWatch({ control, name: 'return_type' })
+  const locationId = useWatch({ control, name: 'location_id' })
+  const supplierId = useWatch({ control, name: 'supplier_id' })
+  const resolution = useWatch({ control, name: 'resolution' })
+  const reason = useWatch({ control, name: 'reason' })
+  const inventoryItemId = useWatch({ control, name: 'inventory_item_id' })
+  const replacementSku = useWatch({ control, name: 'replacement_sku' })
 
   const resolutionOptions = RESOLUTION_OPTIONS_BY_TYPE[returnType]
 
@@ -53,6 +79,9 @@ export default function ReturnForm({ onClose }: { onClose: () => void }) {
     if (!item) return
     setValue('inventory_item_id', item.id)
     setValue('sku', item.sku)
+    if (!getValues('replacement_sku')) {
+      setValue('replacement_sku', item.sku)
+    }
     if (item.unit_price != null) {
       setValue('unit_cost', item.unit_price)
     }
@@ -61,14 +90,22 @@ export default function ReturnForm({ onClose }: { onClose: () => void }) {
     }
   }
 
-  async function onSubmit(values: FieldValues) {
-    const typed = values as ReturnFormValues
-    await createReturn.mutateAsync(typed)
+  async function onSubmit(values: ReturnFormValues) {
+    if (returnRecord) {
+      await updateReturn.mutateAsync({ returnId: returnRecord.id, values })
+    } else {
+      await createReturn.mutateAsync(values)
+    }
     onClose()
   }
 
   return (
     <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+      {returnRecord?.status === 'completed' && (
+        <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
+          This return is completed. If your changes affect stock, inventory and stock history will be updated.
+        </p>
+      )}
       <div>
         <Label className="mb-1 block">Return Type</Label>
         <Select
@@ -92,7 +129,7 @@ export default function ReturnForm({ onClose }: { onClose: () => void }) {
       </div>
 
       <div>
-        <Label className="mb-1 block">Item</Label>
+        <Label className="mb-1 block">Returned Item</Label>
         <Select
           value={inventoryItemId != null ? String(inventoryItemId) : ''}
           onValueChange={(v) => handlePickInventoryItem(v as string)}
@@ -120,6 +157,37 @@ export default function ReturnForm({ onClose }: { onClose: () => void }) {
         {/* Hidden field keeps `sku` registered with react-hook-form; it's populated by handlePickInventoryItem above. */}
         <input type="hidden" {...register('sku')} />
       </div>
+
+      {returnType === 'customer_return' && resolution === 'replace' && (
+        <div>
+          <Label className="mb-1 block">Replacement Item</Label>
+          <Select
+            value={replacementSku ?? ''}
+            onValueChange={(value) => setValue('replacement_sku', value ?? '')}
+          >
+            <SelectTrigger className="w-full">
+              <SelectValue placeholder="Pick the item given to the customer">
+                {replacementSku
+                  ? (() => {
+                      const item = inventoryItems.find((candidate) => candidate.sku === replacementSku)
+                      return item ? `${item.name} (${item.sku}) — ${item.quantity} on hand` : replacementSku
+                    })()
+                  : undefined}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              {inventoryItems.map((item) => (
+                <SelectItem key={item.id} value={item.sku}>
+                  {item.name} ({item.sku}) — {item.quantity} on hand
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {errors.replacement_sku && (
+            <p className="text-red-600 text-sm mt-1">{errors.replacement_sku.message}</p>
+          )}
+        </div>
+      )}
 
       <div className="grid grid-cols-2 gap-4">
         <div>
@@ -247,7 +315,7 @@ export default function ReturnForm({ onClose }: { onClose: () => void }) {
           Cancel
         </Button>
         <Button type="submit" disabled={isSubmitting}>
-          {isSubmitting ? 'Logging...' : 'Log Return'}
+          {isSubmitting ? (returnRecord ? 'Saving...' : 'Logging...') : (returnRecord ? 'Save Changes' : 'Log Return')}
         </Button>
       </div>
     </form>

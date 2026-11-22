@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Plus } from 'lucide-react'
+import { Pencil, Plus } from 'lucide-react'
 import { useReturns, useProcessReturn, useCancelReturn } from '../../hooks/useReturns'
 import { useLocations } from '../../hooks/useLocations'
 import { useSuppliers } from '../../hooks/useSuppliers'
@@ -9,6 +9,7 @@ import {
   RESOLUTION_LABELS,
   RESOLUTION_BADGE_VARIANT,
 } from '../../types/returns'
+import type { ReturnRecord } from '../../types/returns'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import Modal from '../ui/Modal'
@@ -48,6 +49,7 @@ export default function ReturnsTable() {
   const processReturn = useProcessReturn()
   const cancelReturn = useCancelReturn()
   const [showForm, setShowForm] = useState(false)
+  const [editingReturn, setEditingReturn] = useState<ReturnRecord | null>(null)
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'completed' | 'cancelled'>('all')
 
   const locationName = useMemo(() => {
@@ -113,7 +115,7 @@ export default function ReturnsTable() {
               <TableRow>
                 <TableHead>Return #</TableHead>
                 <TableHead>Type</TableHead>
-                <TableHead>SKU</TableHead>
+                <TableHead>Items</TableHead>
                 <TableHead>Qty</TableHead>
                 <TableHead>Location</TableHead>
                 <TableHead>Reason</TableHead>
@@ -132,7 +134,16 @@ export default function ReturnsTable() {
                   <TableCell>
                     <Badge variant={typeVariant[r.return_type]}>{RETURN_TYPE_LABELS[r.return_type]}</Badge>
                   </TableCell>
-                  <TableCell className="whitespace-nowrap">{r.sku}</TableCell>
+                  <TableCell className="whitespace-nowrap">
+                    <div>{r.sku}</div>
+                    {r.resolution === 'replace' &&
+                      r.replacement_sku &&
+                      r.replacement_sku !== r.sku && (
+                        <div className="text-xs text-gray-500">
+                          Replacement: {r.replacement_sku}
+                        </div>
+                      )}
+                  </TableCell>
                   <TableCell>{r.quantity}</TableCell>
                   <TableCell className="whitespace-nowrap">{locationName(r.location_id)}</TableCell>
                   <TableCell className="text-gray-600 whitespace-nowrap">{REASON_LABELS[r.reason]}</TableCell>
@@ -193,6 +204,18 @@ export default function ReturnsTable() {
                           </Button>
                         </>
                       )}
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          setEditingReturn(r)
+                          setShowForm(true)
+                        }}
+                        aria-label={`Edit return ${r.return_number}`}
+                      >
+                        <Pencil size={14} className="mr-1" />
+                        Edit
+                      </Button>
                     </div>
                   </TableCell>
                 </TableRow>
@@ -203,8 +226,20 @@ export default function ReturnsTable() {
       )}
 
       {showForm && (
-        <Modal title="Log Return / Replacement" onClose={() => setShowForm(false)}>
-          <ReturnForm onClose={() => setShowForm(false)} />
+        <Modal
+          title={editingReturn ? `Edit Return ${editingReturn.return_number}` : 'Log Return / Replacement'}
+          onClose={() => {
+            setShowForm(false)
+            setEditingReturn(null)
+          }}
+        >
+          <ReturnForm
+            returnRecord={editingReturn ?? undefined}
+            onClose={() => {
+              setShowForm(false)
+              setEditingReturn(null)
+            }}
+          />
         </Modal>
       )}
     </div>

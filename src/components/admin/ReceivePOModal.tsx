@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useReceivePurchaseOrder } from '../../hooks/usePurchaseOrders'
 import { useLocations } from '../../hooks/useLocations'
+import { useInventory } from '../../hooks/useInventory'
 import { Label } from '@/components/ui/label'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
@@ -15,6 +16,7 @@ export default function ReceivePOModal({
   onClose: () => void
 }) {
   const { data: locations } = useLocations()
+  const { data: inventoryItems = [] } = useInventory()
   const receivePO = useReceivePurchaseOrder()
 
   const [locationId, setLocationId] = useState('')
@@ -63,16 +65,24 @@ export default function ReceivePOModal({
         <Label>Quantities to Receive</Label>
         {po.purchase_order_items.map((item) => {
           const remaining = item.quantity_ordered - item.quantity_received
+          const inventoryItem = inventoryItems.find((candidate) =>
+            candidate.sku === item.sku ||
+            (item.inventory_item_id != null && String(candidate.id) === String(item.inventory_item_id))
+          )
+          const isYardItem = inventoryItem?.unit_of_measure === 'yard'
           return (
             <div key={item.id} className="flex items-center justify-between gap-3 border border-gray-100 rounded-lg p-3">
               <div>
                 <p className="text-sm font-medium">{item.sku}</p>
-                <p className="text-xs text-gray-500">{remaining} remaining of {item.quantity_ordered}</p>
+                <p className="text-xs text-gray-500">
+                  {remaining} {isYardItem ? 'yards' : ''} remaining of {item.quantity_ordered}{isYardItem ? ' yards' : ''}
+                </p>
               </div>
               <Input
                 type="number"
                 min={0}
                 max={remaining}
+                step={isYardItem ? '0.01' : '1'}
                 className="w-24"
                 value={quantities[item.id] ?? 0}
                 onChange={(e) =>

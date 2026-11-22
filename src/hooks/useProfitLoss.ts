@@ -14,11 +14,24 @@ export interface ProfitLossReport {
   expensesByCategory: { category: string; total: number }[]
 }
 
+interface ProfitLossResponse {
+  grossSales?: number | string | null
+  totalRefunds?: number | string | null
+  netSales?: number | string | null
+  cogs?: number | string | null
+  grossProfit?: number | string | null
+  grossMargin?: number | string | null
+  totalExpenses?: number | string | null
+  netProfit?: number | string | null
+  netMargin?: number | string | null
+  expensesByCategory?: { category: string; total: number | string }[] | null
+}
+
 export function useProfitLoss() {
   return useQuery({
     queryKey: ['profit_loss'],
     queryFn: async (): Promise<ProfitLossReport> => {
-      const data = await api.get<any>('/financials/profit-loss')
+      const data = await api.get<ProfitLossResponse>('/financials/profit-loss')
       return {
         revenue: Number(data.grossSales ?? 0),
         refunds: Number(data.totalRefunds ?? 0),
@@ -29,7 +42,7 @@ export function useProfitLoss() {
         totalExpenses: Number(data.totalExpenses ?? 0),
         netProfit: Number(data.netProfit ?? 0),
         netMargin: Number(data.netMargin ?? 0),
-        expensesByCategory: (data.expensesByCategory || []).map((e: any) => ({
+        expensesByCategory: (data.expensesByCategory || []).map((e) => ({
           category: e.category,
           total: Number(e.total || 0),
         })),

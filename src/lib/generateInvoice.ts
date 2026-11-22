@@ -7,6 +7,7 @@ export interface InvoiceLineItem {
   name: string
   quantity: number
   unitPrice: number
+  discountAmount?: number
   unitLabel?: string
 }
 
@@ -168,7 +169,8 @@ async function renderInvoiceBlob(data: InvoiceData): Promise<Blob> {
   const usableWidth = pageWidth - margin * 2 // 511.28
 
   const subtotal = data.items.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0)
-  const grandTotal = subtotal
+  const discountTotal = data.items.reduce((sum, item) => sum + item.quantity * (item.discountAmount ?? 0), 0)
+  const grandTotal = subtotal - discountTotal
   const issuedAt = data.issuedAt ? parseUtcTimestamp(data.issuedAt) : new Date()
   const dateText = `${String(issuedAt.getDate()).padStart(2, '0')} ${issuedAt.toLocaleString('en-US', {
     month: 'long',
@@ -328,11 +330,11 @@ async function renderInvoiceBlob(data: InvoiceData): Promise<Blob> {
       : [{ sku: 'SKU-001', name: 'Claw Hammer 16oz', quantity: 1, unitPrice: 15 }]
 
   let rowY = tableTop + headerHeight
-  const rowHeight = 28
-
   itemsList.forEach((item) => {
+    const discountAmount = item.discountAmount ?? 0
+    const rowHeight = discountAmount > 0 ? 40 : 28
     rowY += rowHeight
-    const itemSubtotal = item.quantity * item.unitPrice
+    const itemSubtotal = item.quantity * (item.unitPrice - discountAmount)
 
     doc.setFont('helvetica', 'normal')
     doc.setFontSize(9.5)
@@ -340,7 +342,12 @@ async function renderInvoiceBlob(data: InvoiceData): Promise<Blob> {
 
     doc.text(item.name, col1X, rowY - 8)
     doc.text(String(item.quantity), col2X, rowY - 8, { align: 'center' })
-    doc.text(`GHC ${item.unitPrice.toFixed(2)}`, col3X, rowY - 8, { align: 'right' })
+    doc.text(`GHC ${item.unitPrice.toFixed(2)}`, col3X, rowY - (discountAmount > 0 ? 13 : 8), { align: 'right' })
+    if (discountAmount > 0) {
+      doc.setFontSize(7.5)
+      doc.setTextColor(71, 85, 105)
+      doc.text(`- GHC ${discountAmount.toFixed(2)} ea`, col3X, rowY, { align: 'right' })
+    }
     doc.text(`GHC ${itemSubtotal.toFixed(2)}`, col4X, rowY - 8, { align: 'right' })
 
     // Bottom row border line
@@ -349,8 +356,20 @@ async function renderInvoiceBlob(data: InvoiceData): Promise<Blob> {
     doc.line(margin, rowY, pageWidth - margin, rowY)
   })
 
+  // Show the undiscounted subtotal and discount separately from the amount due.
+  let totalsY = rowY + 24
+  doc.setFont('helvetica', 'normal')
+  doc.setFontSize(9.5)
+  doc.setTextColor(71, 85, 105)
+  doc.text(`Subtotal GHC ${subtotal.toFixed(2)}`, col4X, totalsY, { align: 'right' })
+  totalsY += 16
+  if (discountTotal > 0) {
+    doc.setTextColor(185, 28, 28)
+    doc.text(`Discount - GHC ${discountTotal.toFixed(2)}`, col4X, totalsY, { align: 'right' })
+    totalsY += 18
+  }
+
   // Grand Total
-  const totalsY = rowY + 28
   doc.setFont('helvetica', 'bold')
   doc.setFontSize(13)
   doc.setTextColor(15, 23, 42)
@@ -439,8 +458,17 @@ function renderPosReceiptBlob(data: InvoiceData, logoData: string | null): Blob 
       `${item.quantity} ${item.unitLabel || 'unit'} x GHC ${item.unitPrice.toFixed(2)}`,
       contentWidth,
     ),
-    amount: `GHC ${(item.quantity * item.unitPrice).toFixed(2)}`,
+    discount: (item.discountAmount ?? 0) > 0
+      ? measureDoc.splitTextToSize(
+        `Discount: GHC ${(item.discountAmount ?? 0).toFixed(2)} per unit`,
+        contentWidth,
+      )
+      : [],
+    amount: `GHC ${(item.quantity * (item.unitPrice - (item.discountAmount ?? 0))).toFixed(2)}`,
   }))
+  const subtotal = items.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0)
+  const discountTotal = items.reduce((sum, item) => sum + item.quantity * (item.discountAmount ?? 0), 0)
+  const total = subtotal - discountTotal
   const invoiceRows = [
     `Invoice: ${data.soNumber || data.invoiceNumber}`,
     `Invoice count: #${String(data.invoiceCount ?? 1).padStart(3, '0')}`,
@@ -458,10 +486,10 @@ function renderPosReceiptBlob(data: InvoiceData, logoData: string | null): Blob 
   const customerLines = wrapRows(customerRows)
   const sellerLines = wrapRows(sellerRows)
   const contentLinesHeight = (invoiceLines.length + customerLines.length + sellerLines.length
-    + noteRows.length + itemBlocks.reduce((sum, item) => sum + item.name.length + item.sku.length + item.sale.length, 0)) * 4
+    + noteRows.length + itemBlocks.reduce((sum, item) => sum + item.name.length + item.sku.length + item.sale.length + item.discount.length, 0)) * 4
   const separatorAndGapHeight = 3 * 7 + 2 * 5
   const itemGapHeight = itemBlocks.length * 2
-  const footerHeight = 6 + 5 + 7
+  const footerHeight = 6 + (discountTotal > 0 ? 15 : 0) + 5 + 7
   const pageHeight = 6 + (logoData ? 14 : 10) + 6 + contentLinesHeight
     + separatorAndGapHeight + itemGapHeight + footerHeight
 
@@ -545,6 +573,14 @@ function renderPosReceiptBlob(data: InvoiceData, logoData: string | null): Blob 
       doc.text(line, margin, y)
       y += 4
     }
+    if (block.discount.length > 0) {
+      doc.setTextColor(185, 28, 28)
+      for (const line of block.discount) {
+        doc.text(line, margin, y)
+        y += 4
+      }
+      doc.setTextColor(0, 0, 0)
+    }
     doc.setFont('helvetica', 'bold')
     doc.text(block.amount, pageWidth - margin, y, { align: 'right' })
     y += 6
@@ -556,9 +592,18 @@ function renderPosReceiptBlob(data: InvoiceData, logoData: string | null): Blob 
   doc.line(margin, y, pageWidth - margin, y)
   doc.setLineDashPattern([], 0)
   y += 6
-  const total = data.items.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0)
   doc.setFont('helvetica', 'bold')
   doc.setFontSize(10)
+  doc.setFont('helvetica', 'normal')
+  doc.setFontSize(8)
+  doc.text(`Subtotal  GHC ${subtotal.toFixed(2)}`, pageWidth - margin, y, { align: 'right' })
+  y += 5
+  if (discountTotal > 0) {
+    doc.setTextColor(185, 28, 28)
+    doc.text(`Discount  - GHC ${discountTotal.toFixed(2)}`, pageWidth - margin, y, { align: 'right' })
+    doc.setTextColor(0, 0, 0)
+    y += 5
+  }
   doc.text(`TOTAL  GHC ${total.toFixed(2)}`, pageWidth - margin, y, { align: 'right' })
   y += 6
   doc.setFont('helvetica', 'normal')

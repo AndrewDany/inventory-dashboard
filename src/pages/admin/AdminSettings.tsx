@@ -173,17 +173,13 @@ export default function AdminSettings() {
   const { data: settings, isLoading } = useSettings()
   const updateSetting = useUpdateSetting()
   const [activeTab, setActiveTab] = useState<TabId>('organization')
-  const [draft, setDraft] = useState<SettingsDraft>(defaults)
+  const [draftOverrides, setDraftOverrides] = useState<Partial<SettingsDraft>>({})
+  const draft = {
+    ...defaults,
+    ...Object.fromEntries(settingKeys.map((key) => [key, settings?.[key] ?? defaults[key]])),
+    ...draftOverrides,
+  } as SettingsDraft
   const copy = languageCopy[draft.language as LanguageCode] ?? languageCopy.en
-
-  useEffect(() => {
-    if (!settings) return
-    setDraft((current) => {
-      const next = { ...current }
-      settingKeys.forEach((key) => { next[key] = settings[key] ?? defaults[key] })
-      return next
-    })
-  }, [settings])
 
   useEffect(() => {
     if (isLoading) return
@@ -204,7 +200,7 @@ export default function AdminSettings() {
     if (!isLoading) document.documentElement.lang = draft.language
   }, [draft.language, isLoading])
 
-  const setValue = (key: keyof SettingsDraft, value: string) => setDraft((current) => ({ ...current, [key]: value }))
+  const setValue = (key: keyof SettingsDraft, value: string) => setDraftOverrides((current) => ({ ...current, [key]: value }))
 
   async function handleSave(event: FormEvent) {
     event.preventDefault()

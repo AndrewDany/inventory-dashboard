@@ -17,10 +17,16 @@ const LanguageContext = createContext<LanguageContextValue | null>(null)
 
 export function LanguageProvider({ children }: { children: ReactNode }) {
   const { data: settings } = useSettings()
-  const [language, setLanguage] = useState<LanguageCode>('en')
-  useEffect(() => { const stored = settings?.language; if (stored && stored in translations) setLanguage(stored as LanguageCode) }, [settings?.language])
+  const [languageOverride, setLanguageOverride] = useState<LanguageCode | null>(null)
+  const configuredLanguage = settings?.language
+  const language = languageOverride
+    ?? (configuredLanguage && configuredLanguage in translations ? configuredLanguage as LanguageCode : 'en')
   useEffect(() => { document.documentElement.lang = language }, [language])
-  const value = useMemo(() => ({ language, setLanguage, t: (text: string) => translations[language][text] ?? text }), [language])
+  const value = useMemo(() => ({
+    language,
+    setLanguage: setLanguageOverride,
+    t: (text: string) => translations[language][text] ?? text,
+  }), [language])
   return <LanguageContext.Provider value={value}>{children}</LanguageContext.Provider>
 }
 

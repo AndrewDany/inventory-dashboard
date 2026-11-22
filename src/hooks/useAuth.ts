@@ -19,15 +19,11 @@ export function useAuth() {
     const token = getAuthToken()
     return token && storedUser ? { user: storedUser } : null
   })
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(() => Boolean(getAuthToken()))
 
   useEffect(() => {
     const token = getAuthToken()
-    if (!token) {
-      setSession(null)
-      setLoading(false)
-      return
-    }
+    if (!token) return
 
     api
       .get<AuthUser>('/auth/me')

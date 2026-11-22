@@ -8,11 +8,17 @@ export interface BudgetSummary {
   remaining: number
 }
 
+interface BudgetResponse {
+  monthlyBudget?: number | string | null
+  spentThisMonth?: number | string | null
+  remaining?: number | string | null
+}
+
 export function useBudget() {
   return useQuery({
     queryKey: ['budget_summary'],
     queryFn: async (): Promise<BudgetSummary> => {
-      const data = await api.get<any>('/financials/budget')
+      const data = await api.get<BudgetResponse>('/financials/budget')
       return {
         monthlyBudget: Number(data.monthlyBudget || 0),
         spentThisMonth: Number(data.spentThisMonth || 0),

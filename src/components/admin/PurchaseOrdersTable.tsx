@@ -12,6 +12,7 @@ import {
 } from '@/components/ui/table'
 import Modal from '../ui/Modal'
 import ReceivePOModal from './ReceivePOModal'
+import PurchaseOrderForm from './PurchaseOrderForm'
 import type { PurchaseOrderWithItems } from '../../hooks/usePurchaseOrders'
 
 function orderTotal(po: { purchase_order_items: { quantity_ordered: number; unit_cost: number | null }[] }) {
@@ -24,6 +25,7 @@ function orderTotal(po: { purchase_order_items: { quantity_ordered: number; unit
 export default function PurchaseOrdersTable() {
   const { data: pos, isLoading, error } = usePurchaseOrders()
   const [receivingPO, setReceivingPO] = useState<PurchaseOrderWithItems | null>(null)
+  const [editingPO, setEditingPO] = useState<PurchaseOrderWithItems | null>(null)
   const [expandedId, setExpandedId] = useState<string | null>(null)
 
   if (isLoading) return <p className="text-gray-500 text-sm">Loading purchase orders...</p>
@@ -66,6 +68,11 @@ export default function PurchaseOrdersTable() {
                   >
                     {expandedId === po.id ? 'Hide' : 'View'} Lines
                   </Button>
+                  {po.status === 'ordered' && (
+                    <Button variant="ghost" size="sm" onClick={() => setEditingPO(po)}>
+                      Edit
+                    </Button>
+                  )}
                   {po.status !== 'received' && po.status !== 'cancelled' && (
                     <Button variant="ghost" size="sm" onClick={() => setReceivingPO(po)}>
                       Receive
@@ -94,6 +101,12 @@ export default function PurchaseOrdersTable() {
           ))}
         </TableBody>
       </Table>
+
+      {editingPO && (
+        <Modal title={`Edit PO ${editingPO.po_number}`} onClose={() => setEditingPO(null)}>
+          <PurchaseOrderForm po={editingPO} onClose={() => setEditingPO(null)} />
+        </Modal>
+      )}
 
       {receivingPO && (
         <Modal title={`Receive PO ${receivingPO.po_number}`} onClose={() => setReceivingPO(null)}>

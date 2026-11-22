@@ -12,11 +12,21 @@ export interface MonthlyFinancial {
   netProfit: number
 }
 
+interface MonthlyFinancialResponse {
+  month: string
+  grossSales?: number | string | null
+  refunds?: number | string | null
+  cogs?: number | string | null
+  grossProfit?: number | string | null
+  expenses?: number | string | null
+  netProfit?: number | string | null
+}
+
 export function useMonthlyFinancials() {
   return useQuery({
     queryKey: ['monthly_financials'],
     queryFn: async (): Promise<MonthlyFinancial[]> => {
-      const data = await api.get<any[]>('/financials/monthly')
+      const data = await api.get<MonthlyFinancialResponse[]>('/financials/monthly')
       return (data || []).map((m) => ({
         month: m.month,
         grossSales: Number(m.grossSales || 0),

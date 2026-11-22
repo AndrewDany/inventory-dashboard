@@ -5,19 +5,26 @@ import { useLocations } from '../../hooks/useLocations'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { parseCSVText, type CSVImportRow } from '../../lib/importInventory'
+import {
+  csvRowSchema,
+  normalizeCSVHeader,
+  parseCSVRecords,
+  type CSVImportRow,
+  type ParsedCSVRecords,
+} from '../../lib/importInventory'
 
 type Step = 'upload' | 'preview' | 'done' | 'importing'
 
 const HEADER_MAP_OPTIONS = [
   { value: 'name', label: 'Product Name *' },
-  { value: 'sku', label: 'SKU *' },
+  { value: 'sku', label: 'SKU (optional)' },
   { value: 'category', label: 'Category' },
   { value: 'type', label: 'Type' },
   { value: 'brand', label: 'Brand' },
   { value: 'color', label: 'Color' },
   { value: 'size', label: 'Size' },
   { value: 'quantity', label: 'Quantity' },
+  { value: 'unit_cost', label: 'Unit Cost' },
   { value: 'unit_price', label: 'Unit Price' },
   { value: 'reorder_level', label: 'Reorder Level' },
   { value: 'supplier', label: 'Supplier' },
@@ -25,10 +32,56 @@ const HEADER_MAP_OPTIONS = [
   { value: '__skip__', label: '— Skip Column —' },
 ]
 
-const SAMPLE_CSV = `name,sku,category,quantity,unit_price,reorder_level,supplier
-Laptop Charger,CHRG-LP-001,Electronics,50,120.00,10,TechShop
-USB-C Cable,CBL-USBC-002,Accessories,200,15.00,50,CableWorld
-Mouse Pad,PAD-MS-003,Accessories,150,8.50,30,OfficeSupply`
+const SAMPLE_CSV = `name,sku,category,quantity,unit_cost,unit_price,reorder_level,supplier
+Laptop Charger,CHRG-LP-001,Electronics,50,80.00,120.00,10,TechShop
+USB-C Cable,CBL-USBC-002,Accessories,200,8.00,15.00,50,CableWorld
+Mouse Pad,PAD-MS-003,Accessories,150,4.00,8.50,30,OfficeSupply`
+
+function mapCSVRecords(
+  parsed: ParsedCSVRecords,
+  headerMap: Record<number, string>,
+  defaultLocationId: string,
+): { rows: CSVImportRow[]; errors: string[] } {
+  if (parsed.errors.length > 0) {
+    return { rows: [], errors: parsed.errors.map((error) => `Row ${error.row}: ${error.message}`) }
+  }
+  if (parsed.records.length < 2) {
+    return { rows: [], errors: ['CSV must have a header row and at least one data row'] }
+  }
+
+  const columnCount = parsed.records[0].values.length
+  const rows: CSVImportRow[] = []
+  const errors: string[] = []
+
+  for (const record of parsed.records.slice(1)) {
+    if (record.values.length !== columnCount) {
+      errors.push(`Row ${record.line}: Expected ${columnCount} columns but found ${record.values.length}`)
+      continue
+    }
+
+    const rowData: Record<string, string> = {}
+    Object.entries(headerMap).forEach(([column, field]) => {
+      const value = record.values[Number(column)] ?? ''
+      if (field && field !== '__skip__' && !((field === 'unit_cost' || field === 'unit_price') && value === '')) {
+        rowData[field] = value
+      }
+    })
+    rowData.location_id = rowData.location_id || defaultLocationId
+
+    const result = csvRowSchema.safeParse(rowData)
+    if (result.success) {
+      rows.push(result.data)
+    } else {
+      errors.push(
+        `Row ${record.line}: ${result.error.issues
+          .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
+          .join('; ')}`,
+      )
+    }
+  }
+
+  return { rows, errors }
+}
 
 export default function BulkProductModal({ onClose }: { onClose: () => void }) {
   const [step, setStep] = useState<Step>('upload')
@@ -67,7 +120,8 @@ export default function BulkProductModal({ onClose }: { onClose: () => void }) {
   }
 
   function handleFile(file: File) {
-    if (!file.name.endsWith('.csv') && !file.name.endsWith('.txt')) {
+    const filename = file.name.toLowerCase()
+    if (!filename.endsWith('.csv') && !filename.endsWith('.txt')) {
       setErrors([`Unsupported file type: ${file.name}. Please upload a .csv file.`])
       return
     }
@@ -91,22 +145,22 @@ export default function BulkProductModal({ onClose }: { onClose: () => void }) {
   }
 
   function parseAndPreview(text: string) {
-    // Extract headers for column mapping
-    const lines = text.split('\n').map((l) => l.trim()).filter(Boolean)
-    if (lines.length < 2) {
-      setErrors(['CSV must have a header row and at least one data row'])
+    const parsed = parseCSVRecords(text)
+    if (parsed.errors.length > 0 || parsed.records.length < 2) {
+      const result = mapCSVRecords(parsed, {}, defaultLocationId)
+      setErrors(result.errors)
       setParsedRows([])
       setCsvHeaders([])
       return
     }
 
-    const headers = lines[0].split(',').map((h) => h.trim().replace(/['"]/g, ''))
+    const headers = parsed.records[0].values
     setCsvHeaders(headers)
 
     // Auto-map headers
     const autoMap: Record<number, string> = {}
     const knownFields = new Set(HEADER_MAP_OPTIONS.map((o) => o.value))
-    const lowerHeaders = headers.map((h) => h.toLowerCase().replace(/[^a-z_]/g, ''))
+    const lowerHeaders = headers.map(normalizeCSVHeader)
     const usedFields = new Set<string>()
 
     lowerHeaders.forEach((h, i) => {
@@ -117,87 +171,36 @@ export default function BulkProductModal({ onClose }: { onClose: () => void }) {
     })
     setHeaderMap(autoMap)
 
-    // Parse with current mapping
-    const result = parseCSVText(text)
+    const result = mapCSVRecords(parsed, autoMap, defaultLocationId)
     setParsedRows(result.rows)
-    setErrors(result.errors.map((er) => `Row ${er.row}: ${er.message}`))
+    setErrors(result.errors)
     setStep('preview')
   }
 
   function updateHeaderMap(colIndex: number, field: string) {
-    setHeaderMap((prev) => {
-      const next = { ...prev }
-      if (field === '__skip__') {
-        delete next[colIndex]
-      } else {
-        // Remove this field from any other column
-        for (const key of Object.keys(next)) {
-          if (next[Number(key)] === field) {
-            delete next[Number(key)]
-          }
+    const next = { ...headerMap }
+    if (field === '__skip__') {
+      delete next[colIndex]
+    } else {
+      for (const key of Object.keys(next)) {
+        if (next[Number(key)] === field) {
+          delete next[Number(key)]
         }
-        next[colIndex] = field
       }
-      return next
-    })
-  }
-
-  function getMappedRows(): CSVImportRow[] {
-    if (csvHeaders.length === 0) return parsedRows
-
-    // Re-parse with custom mapping
-    const lines = rawText.split('\n').map((l) => l.trim()).filter(Boolean)
-    if (lines.length < 2) return []
-
-    const mappedRows: CSVImportRow[] = []
-    const mapErrors: string[] = []
-
-    for (let i = 1; i < lines.length; i++) {
-      const values = lines[i].split(',').map((v) => v.trim().replace(/['"]/g, ''))
-      const rowData: Record<string, string> = {}
-
-      Object.entries(headerMap).forEach(([colIdx, field]) => {
-        if (field && field !== '__skip__') {
-          rowData[field] = values[Number(colIdx)] ?? ''
-        }
-      })
-
-      // Ensure required fields
-      if (!rowData.name) {
-        mapErrors.push(`Row ${i + 1}: Name is required`)
-        continue
-      }
-      if (!rowData.sku) {
-        mapErrors.push(`Row ${i + 1}: SKU is required`)
-        continue
-      }
-
-      mappedRows.push({
-        name: rowData.name,
-        sku: rowData.sku,
-        category: rowData.category || '',
-        type: rowData.type || '',
-        brand: rowData.brand || '',
-        color: rowData.color || '',
-        size: rowData.size || '',
-        quantity: parseInt(rowData.quantity) || 0,
-        unit_price: parseFloat(rowData.unit_price) || undefined,
-        reorder_level: parseInt(rowData.reorder_level) || 0,
-        supplier: rowData.supplier || '',
-        location_id: rowData.location_id || defaultLocationId || '',
-      })
     }
+    next[colIndex] = field
+    setHeaderMap(next)
 
-    if (mapErrors.length > 0) {
-      setErrors(mapErrors)
-    }
-
-    return mappedRows
+    const result = mapCSVRecords(parseCSVRecords(rawText), next, defaultLocationId)
+    setParsedRows(result.rows)
+    setErrors(result.errors)
   }
 
   async function handleImport() {
-    const rawMapped = getMappedRows()
-    const rowsToImport: CSVImportRow[] = rawMapped.map((row) => ({
+    const result = mapCSVRecords(parseCSVRecords(rawText), headerMap, defaultLocationId)
+    setParsedRows(result.rows)
+    setErrors(result.errors)
+    const rowsToImport: CSVImportRow[] = result.rows.map((row) => ({
       ...row,
       location_id: row.location_id || defaultLocationId || '',
     }))
@@ -331,7 +334,7 @@ export default function BulkProductModal({ onClose }: { onClose: () => void }) {
               {file ? file.name : 'Drop your CSV file here, or click to browse'}
             </p>
             <p className="text-xs text-slate-500 mt-1">
-              Supports .csv files with headers: Name, SKU, Category, Quantity, Price, etc.
+                Supports .csv files. Leave SKU blank or omit the column to generate SKUs automatically.
             </p>
             {file && (
               <p className="text-xs text-emerald-600 mt-2 font-medium">
@@ -501,6 +504,7 @@ export default function BulkProductModal({ onClose }: { onClose: () => void }) {
                     <th className="text-left px-3 py-2 text-slate-500 font-medium">Color</th>
                     <th className="text-left px-3 py-2 text-slate-500 font-medium">Size</th>
                     <th className="text-right px-3 py-2 text-slate-500 font-medium">Qty</th>
+                    <th className="text-right px-3 py-2 text-slate-500 font-medium">Cost</th>
                     <th className="text-right px-3 py-2 text-slate-500 font-medium">Price</th>
                   </tr>
                 </thead>
@@ -509,18 +513,19 @@ export default function BulkProductModal({ onClose }: { onClose: () => void }) {
                     <tr key={i} className="border-t border-slate-100 hover:bg-slate-50">
                       <td className="px-3 py-2 text-slate-400">{i + 1}</td>
                       <td className="px-3 py-2 font-medium text-slate-800">{row.name}</td>
-                      <td className="px-3 py-2 text-slate-500 font-mono">{row.sku}</td>
+                      <td className="px-3 py-2 text-slate-500 font-mono">{row.sku || 'Generated on import'}</td>
                       <td className="px-3 py-2 text-slate-600">{row.type || '—'}</td>
                       <td className="px-3 py-2 text-slate-600">{row.brand || '—'}</td>
                       <td className="px-3 py-2 text-slate-600">{row.color || '—'}</td>
                       <td className="px-3 py-2 text-slate-600">{row.size || '—'}</td>
                       <td className="px-3 py-2 text-right">{row.quantity}</td>
+                      <td className="px-3 py-2 text-right">GHC {row.unit_cost?.toFixed(2) || '0.00'}</td>
                       <td className="px-3 py-2 text-right">GHC {row.unit_price?.toFixed(2) || '0.00'}</td>
                     </tr>
                   ))}
                   {parsedRows.length > 50 && (
                     <tr>
-                      <td colSpan={9} className="px-3 py-2 text-center text-slate-400">
+                      <td colSpan={10} className="px-3 py-2 text-center text-slate-400">
                         ...and {parsedRows.length - 50} more rows
                       </td>
                     </tr>

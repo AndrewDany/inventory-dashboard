@@ -119,8 +119,8 @@ function handleInventoryRoutes(PDO $pdo, string $method, array $uriParts): void
         $pdo->beginTransaction();
         try {
             $stmt = $pdo->prepare('
-                INSERT INTO inventory_items (id, name, sku, category, type, brand, color, size, unit_type, unit_of_measure, units_per_box, quantity, reorder_level, unit_price, supplier, location_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO inventory_items (id, name, sku, category, type, brand, color, size, unit_type, unit_of_measure, units_per_box, quantity, reorder_level, unit_price, unit_cost, supplier, location_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON DUPLICATE KEY UPDATE
                     name = VALUES(name),
                     category = VALUES(category),
@@ -130,13 +130,17 @@ function handleInventoryRoutes(PDO $pdo, string $method, array $uriParts): void
                     size = VALUES(size),
                     quantity = VALUES(quantity),
                     unit_price = VALUES(unit_price),
+                    unit_cost = VALUES(unit_cost),
                     supplier = VALUES(supplier),
                     location_id = VALUES(location_id),
                     last_updated = NOW()
             ');
 
             foreach ($items as $item) {
-                $sku = $item['sku'] ?? ('SKU-' . strtoupper(substr(uniqid(), -6)));
+                $sku = isset($item['sku']) ? trim((string)$item['sku']) : '';
+                if ($sku === '') {
+                    $sku = 'SKU-' . strtoupper(str_replace('-', '', generateUuid()));
+                }
 
                 // Look up any existing row for this SKU BEFORE the upsert, so we
                 // know the real previous quantity and item id -- needed to log
@@ -154,6 +158,8 @@ function handleInventoryRoutes(PDO $pdo, string $method, array $uriParts): void
                 $unitCost = isset($item['unit_cost']) ? (float)$item['unit_cost'] : $unitPrice;
                 $quantity = (float)($item['quantity'] ?? 0);
                 $itemName = $item['name'] ?? 'Unnamed Product';
+                $locationId = isset($item['location_id']) ? trim((string)$item['location_id']) : '';
+                $locationId = $locationId !== '' ? $locationId : null;
 
                 $stmt->execute([
                     $itemId,
@@ -170,8 +176,9 @@ function handleInventoryRoutes(PDO $pdo, string $method, array $uriParts): void
                     $quantity,
                     (float)($item['reorder_level'] ?? 0),
                     $unitPrice,
+                    $unitCost,
                     $item['supplier'] ?? null,
-                    $item['location_id'] ?? null,
+                    $locationId,
                 ]);
                 $insertedCount++;
 
@@ -203,7 +210,7 @@ function handleInventoryRoutes(PDO $pdo, string $method, array $uriParts): void
                         $itemName,
                         $delta,
                         $isNewRow ? 'Bulk Import (new item)' : 'Bulk Import (quantity updated)',
-                        $item['location_id'] ?? null,
+                        $locationId,
                         $auth['email'] ?? 'system'
                     ]);
                 }
@@ -306,7 +313,9 @@ function handleInventoryRoutes(PDO $pdo, string $method, array $uriParts): void
                     $input['unit_of_measure'] ?? $current['unit_of_measure'],
                     isset($input['units_per_box']) ? (int)$input['units_per_box'] : $current['units_per_box'],
                     isset($input['unit_cost']) ? (float)$input['unit_cost'] : $current['unit_cost'],
-                    isset($input['bundle_yards']) ? (float)$input['bundle_yards'] : $current['bundle_yards'],
+                    (($input['unit_of_measure'] ?? $current['unit_of_measure']) === 'yard')
+                        ? 100.0
+                        : (isset($input['bundle_yards']) ? (float)$input['bundle_yards'] : $current['bundle_yards']),
                     isset($input['bundle_price']) ? (float)$input['bundle_price'] : $current['bundle_price'],
                     isset($input['bundle_cost']) ? (float)$input['bundle_cost'] : $current['bundle_cost'],
                     isset($input['cut_size_mm']) ? (float)$input['cut_size_mm'] : $current['cut_size_mm'],
@@ -377,8 +386,13 @@ function handleInventoryRoutes(PDO $pdo, string $method, array $uriParts): void
             $name = trim($input['name'] ?? '');
             $sku = trim($input['sku'] ?? '');
 
-            if (empty($name) || empty($sku)) {
-                jsonError('Product name and SKU are required', 400);
+            if (empty($name)) {
+                jsonError('Product name is required', 400);
+            }
+
+            $id = generateUuid();
+            if ($sku === '') {
+                $sku = 'SKU-' . strtoupper(str_replace('-', '', $id));
             }
 
             // Check SKU uniqueness
@@ -388,7 +402,6 @@ function handleInventoryRoutes(PDO $pdo, string $method, array $uriParts): void
                 jsonError("Item with SKU '$sku' already exists", 400);
             }
 
-            $id = generateUuid();
             $quantity = (float)($input['quantity'] ?? 0);
             $reorderLevel = (float)($input['reorder_level'] ?? 0);
             $unitPrice = isset($input['unit_price']) ? (float)$input['unit_price'] : 0.00;
@@ -415,8 +428,9 @@ function handleInventoryRoutes(PDO $pdo, string $method, array $uriParts): void
                 $input['unit_type'] ?? 'unit',
                 $input['unit_of_measure'] ?? null,
                 isset($input['units_per_box']) ? (int)$input['units_per_box'] : null,
-                isset($input['unit_cost']) ? (float)$input['unit_cost'] : null,
-                isset($input['bundle_yards']) ? (float)$input['bundle_yards'] : null,
+                $unitCost,
+                (($input['unit_of_measure'] ?? null) === 'yard') ? 100.0
+                    : (isset($input['bundle_yards']) ? (float)$input['bundle_yards'] : null),
                 isset($input['bundle_price']) ? (float)$input['bundle_price'] : null,
                 isset($input['bundle_cost']) ? (float)$input['bundle_cost'] : null,
                 isset($input['cut_size_mm']) ? (float)$input['cut_size_mm'] : null,

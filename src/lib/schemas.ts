@@ -2,7 +2,7 @@ import { z } from 'zod'
 
 export const inventoryItemSchema = z.object({
   name: z.string().min(1, 'Name is required'),
-  sku: z.string().min(1, 'SKU is required'),
+  sku: z.string().default(''),
   category: z.string().optional(),
   type: z.string().optional().nullable(),
   brand: z.string().optional().nullable(),
@@ -23,4 +23,5 @@ export const inventoryItemSchema = z.object({
   cut_size_mm: z.coerce.number().min(0).nullable().optional(),
 })
 
-export type InventoryFormValues = z.infer<typeof inventoryItemSchema>
+export type InventoryFormInput = z.input<typeof inventoryItemSchema>
+export type InventoryFormValues = z.output<typeof inventoryItemSchema>

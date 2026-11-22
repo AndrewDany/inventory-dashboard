@@ -4,7 +4,6 @@ import { useAuditEvents } from '../../hooks/useAuditEvents'
 import { relativeTime } from '../../lib/relativeTime'
 import { Input } from '@/components/ui/input'
 import {
-  Table,
   TableBody,
   TableCell,
   TableHead,
@@ -90,9 +89,9 @@ export default function AuditEventsTable() {
       )}
 
       {filtered.length > 0 && (
-        <div className="overflow-x-auto rounded-lg border border-slate-100">
-          <Table>
-            <TableHeader>
+        <div className="max-h-[65vh] overflow-auto rounded-lg border border-slate-100">
+          <table data-slot="table" className="w-full min-w-[900px] caption-bottom text-sm">
+            <TableHeader className="sticky top-0 z-10 bg-white shadow-[0_1px_0_0_#e2e8f0] dark:bg-slate-900">
               <TableRow>
                 <TableHead>Event</TableHead>
                 <TableHead>Entity</TableHead>
@@ -150,7 +149,7 @@ export default function AuditEventsTable() {
                 )
               })}
             </TableBody>
-          </Table>
+          </table>
         </div>
       )}
     </div>

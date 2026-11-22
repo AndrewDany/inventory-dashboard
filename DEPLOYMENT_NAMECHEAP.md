@@ -23,6 +23,7 @@ This guide walks you through deploying the **Inventory Suite** with its **PHP 8 
    - Next choose [`db/seed.sql`](file:///c:/Users/Andrews/inventory-dashboard/db/seed.sql) and click **Go** (seeds initial administrator, locations, suppliers, budget).
    - Then choose [`db/migration_ekobit_yard_products.sql`](file:///c:/Users/Andrews/inventory-dashboard/db/migration_ekobit_yard_products.sql) and click **Go** (adds the EKOBIT, mosquito net, filter net, edge, veneer, and concrete nail products).
    - Choose [`db/migration_add_inventory_product_images.sql`](file:///c:/Users/Andrews/inventory-dashboard/db/migration_add_inventory_product_images.sql) and click **Go** (adds optional product image URLs).
+   - Existing databases get the `sales_order_items.discount_amount` column automatically when the updated PHP backend connects. If the hosting database user cannot run `ALTER TABLE`, import [`db/migration_sales_order_items_discount_amount.sql`](./db/migration_sales_order_items_discount_amount.sql) manually.
 
 ---
 
@@ -105,4 +106,3 @@ Product images accept JPG, PNG, WebP, or GIF files up to 5 MB. The PHP process m
    - **Password**: `Admin@12345`
 - [ ] Navigate to `/admin/overview`, `/admin/locations`, `/pos`, etc. — Subroutes route seamlessly through `index.html`.
 - [ ] Create or update items, perform sales or adjustments, check live profit & loss calculations.
-

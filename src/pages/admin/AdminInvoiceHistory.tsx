@@ -15,11 +15,15 @@ type InvoiceOrder = {
   customer_phone: string | null
   created_at: string
   amount_paid?: number | string | null
+  notes?: string | null
+  due_date?: string | null
+  payments?: Array<{ payment_method: string }>
   sales_order_items: Array<{
     sku: string
     quantity_ordered: number
     quantity_shipped: number
     unit_price: number | null
+    discount_amount?: number | string | null
     currency: string | null
     item_name?: string | null
   }>
@@ -30,6 +34,28 @@ function orderTotal(order: InvoiceOrder) {
     (total, item) => total + item.quantity_shipped * (item.unit_price ?? 0),
     0,
   )
+}
+
+// Work out how the sale was actually paid, so a credit sale is not reprinted as "Paid".
+function paymentDetails(order: InvoiceOrder): { paymentStatus: string; note?: string } {
+  const total = orderTotal(order)
+  const paid = Number(order.amount_paid ?? 0)
+  const method =
+    order.notes?.match(/^POS \(([^)]+)\)/)?.[1]?.trim() ||
+    order.payments?.[order.payments.length - 1]?.payment_method ||
+    'Cash'
+
+  if (method !== 'Credit') return { paymentStatus: method }
+
+  const balance = Math.round((total - paid) * 100) / 100
+  if (balance <= 0) {
+    return { paymentStatus: 'Credit (settled)', note: `Credit sale fully paid · GHC ${paid.toFixed(2)} received` }
+  }
+  const due = order.due_date ? `due ${order.due_date} · ` : ''
+  return {
+    paymentStatus: 'Credit',
+    note: `Credit ${due}Paid GHC ${paid.toFixed(2)} · Balance GHC ${balance.toFixed(2)}`,
+  }
 }
 
 function downloadUrl(url: string, filename: string) {
@@ -50,14 +76,15 @@ function invoiceData(order: InvoiceOrder, invoiceCount: number): InvoiceData {
     soNumber: order.so_number,
     customerName: order.customer_name ?? undefined,
     customerPhone: order.customer_phone ?? undefined,
-    paymentStatus: 'Paid',
+    ...paymentDetails(order),
     companyName: 'samdamventures.com',
     issuedAt: order.created_at,
     items: order.sales_order_items.map((item) => ({
       sku: item.sku,
       name: item.item_name ?? item.sku,
       quantity: Number(item.quantity_shipped),
-      unitPrice: Number(item.unit_price ?? 0),
+      unitPrice: Number(item.unit_price ?? 0) + Number(item.discount_amount ?? 0),
+      discountAmount: Number(item.discount_amount ?? 0),
     })),
   }
 }
@@ -141,9 +168,9 @@ export default function AdminInvoiceHistory() {
       {invoices.length === 0 ? (
         <p className="text-sm text-gray-500">No completed invoices found.</p>
       ) : (
-        <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
-          <table className="w-full text-sm">
-            <thead className="bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500">
+        <div className="max-h-[65vh] overflow-auto rounded-lg border border-slate-200 bg-white">
+          <table className="w-full min-w-[700px] text-sm">
+            <thead className="sticky top-0 z-10 bg-slate-50 text-left shadow-[0_1px_0_0_#e2e8f0] text-xs uppercase tracking-wide text-slate-500">
               <tr>
                 <th className="px-4 py-3">Count</th>
                 <th className="px-4 py-3">Invoice</th>
