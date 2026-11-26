@@ -17,6 +17,7 @@ require_once __DIR__ . '/response.php';
  */
 function createNotification(
     PDO $pdo,
+    string $organizationId,
     string $title,
     string $message,
     string $type = 'info',
@@ -24,9 +25,9 @@ function createNotification(
 ): void {
     try {
         $stmt = $pdo->prepare(
-            'INSERT INTO notifications (id, title, message, type, audience, is_read) VALUES (?, ?, ?, ?, ?, 0)'
+            'INSERT INTO notifications (id, organization_id, title, message, type, audience, is_read) VALUES (?, ?, ?, ?, ?, ?, 0)'
         );
-        $stmt->execute([generateUuid(), $title, $message, $type, $audience]);
+        $stmt->execute([generateUuid(), $organizationId, $title, $message, $type, $audience]);
     } catch (Throwable $e) {
         error_log('Failed to create notification: ' . $e->getMessage());
     }

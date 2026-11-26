@@ -132,7 +132,18 @@ export default function InventoryTable({
         header: 'Size',
         cell: (info) => info.getValue() || '—',
       }),
-      columnHelper.accessor('quantity', { header: 'Quantity' }),
+      columnHelper.accessor('quantity', {
+        header: 'Quantity',
+        cell: (info) => {
+          const item = info.row.original
+          if (item.unit_of_measure === 'yard') {
+            const bundles = Number(item.bundle_quantity ?? 0)
+            const yards = Number(item.yard_quantity ?? item.quantity ?? 0)
+            return `${bundles} bundle${bundles === 1 ? '' : 's'} · ${yards} yard${yards === 1 ? '' : 's'}`
+          }
+          return info.getValue()
+        },
+      }),
       columnHelper.accessor('reorder_level', { header: 'Reorder Level' }),
       columnHelper.accessor('unit_cost', {
         header: 'Cost Price',
@@ -284,6 +295,7 @@ export default function InventoryTable({
               const item = row.original
               const hasBundlePricing = item.unit_of_measure === 'yard'
                 && item.bundle_price != null
+                && Number(item.bundle_quantity ?? 0) > 0
                 && (item.bundle_price != null || item.bundle_cost != null)
               const bundleCost = item.bundle_cost != null
                 ? Number(item.bundle_cost)

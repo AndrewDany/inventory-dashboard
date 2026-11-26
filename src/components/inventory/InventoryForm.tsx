@@ -72,8 +72,10 @@ export default function InventoryForm({
           bundle_yards: item.bundle_yards ?? null,
           bundle_price: item.bundle_price ?? null,
           bundle_cost: item.bundle_cost ?? null,
+          bundle_quantity: item.bundle_quantity ?? 0,
+          yard_quantity: item.yard_quantity ?? (item.unit_of_measure === 'yard' ? item.quantity : 0),
           cut_size_mm: item.cut_size_mm ?? null,
-          quantity: item.quantity,
+          quantity: item.unit_of_measure === 'yard' ? (item.yard_quantity ?? item.quantity) : item.quantity,
           reorder_level: item.reorder_level,
           unit_price: item.unit_price ?? undefined,
           supplier: item.supplier ?? '',
@@ -99,6 +101,8 @@ export default function InventoryForm({
           bundle_yards: null,
           bundle_price: null,
           bundle_cost: null,
+          bundle_quantity: 0,
+          yard_quantity: 0,
           cut_size_mm: null,
         },
   })
@@ -127,7 +131,6 @@ export default function InventoryForm({
     }
 
     if (isBundleMode) {
-      const yardsPerBundle = 100
       if (values.bundle_price == null) {
         setError('bundle_price', { type: 'validate', message: 'Bundle price is required' })
         return
@@ -135,10 +138,32 @@ export default function InventoryForm({
 
       values = {
         ...values,
-        quantity: values.quantity * yardsPerBundle,
-        reorder_level: values.reorder_level * yardsPerBundle,
-        unit_cost: values.bundle_cost == null ? undefined : Number(values.bundle_cost) / yardsPerBundle,
-        unit_price: Number(values.bundle_price) / yardsPerBundle,
+        bundle_quantity: values.quantity,
+        yard_quantity: 0,
+        quantity: values.quantity * 100,
+        reorder_level: values.reorder_level * 100,
+        unit_cost: values.bundle_cost == null ? undefined : Number(values.bundle_cost) / 100,
+        unit_price: Number(values.bundle_price) / 100,
+      }
+    }
+
+    if (isYardMode) {
+      values = {
+        ...values,
+        bundle_quantity: 0,
+        yard_quantity: values.quantity,
+        quantity: values.quantity,
+      }
+    }
+
+    if (isEditMode && values.unit_of_measure === 'yard') {
+      const bundleQuantity = values.bundle_quantity ?? 0
+      const yardQuantity = values.yard_quantity ?? 0
+      values = {
+        ...values,
+        yard_quantity: yardQuantity,
+        bundle_quantity: bundleQuantity,
+        quantity: bundleQuantity * 100 + yardQuantity,
       }
     }
 
@@ -355,23 +380,23 @@ export default function InventoryForm({
       )}
 
       {unitOfMeasureValue === 'yard' && !isYardMode && (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <div>
+        <div className="grid grid-cols-2 gap-3">
+          <div className="min-w-0">
             <Label className="mb-1 block">Bundle Size</Label>
-            <Input value="100 yards" readOnly />
+            <Input className="w-full" value="100 yards" readOnly />
           </div>
-          <div>
+          <div className="min-w-0">
             <Label htmlFor="bundle_price" className="mb-1 block">Bundle Price (GHC)</Label>
-            <Input id="bundle_price" type="number" min="0" step="0.01" required={isBundleMode} {...register('bundle_price')} />
+            <Input className="w-full" id="bundle_price" type="number" min="0" step="0.01" required={isBundleMode} {...register('bundle_price')} />
           </div>
-          <div>
+          <div className="min-w-0">
             <Label htmlFor="bundle_cost" className="mb-1 block">Bundle Cost (GHC)</Label>
-            <Input id="bundle_cost" type="number" min="0" step="0.01" {...register('bundle_cost')} />
+            <Input className="w-full" id="bundle_cost" type="number" min="0" step="0.01" {...register('bundle_cost')} />
           </div>
           {!isBundleMode && (
-            <div>
+            <div className="min-w-0">
               <Label htmlFor="cut_size_mm" className="mb-1 block">Cut Length (mm)</Label>
-              <Input id="cut_size_mm" type="number" min="0" step="0.01" {...register('cut_size_mm')} />
+              <Input className="w-full" id="cut_size_mm" type="number" min="0" step="0.01" {...register('cut_size_mm')} />
             </div>
           )}
         </div>
@@ -379,7 +404,7 @@ export default function InventoryForm({
 
       {(isYardMode || isBundleMode) && (
         <div className="rounded border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">
-          Stock tracked in yards
+          {isBundleMode ? 'Stock tracked in bundles' : 'Stock tracked in yards'}
         </div>
       )}
 
@@ -408,6 +433,18 @@ export default function InventoryForm({
       )}
 
       <div className="grid grid-cols-2 gap-4">
+        {isEditMode && unitOfMeasureValue === 'yard' ? (
+          <>
+            <div>
+              <Label htmlFor="bundle_quantity" className="mb-1 block">Bundle Quantity (bundles)</Label>
+              <Input id="bundle_quantity" type="number" step="1" min="0" {...register('bundle_quantity')} />
+            </div>
+            <div>
+              <Label htmlFor="yard_quantity" className="mb-1 block">Yard Quantity (yards)</Label>
+              <Input id="yard_quantity" type="number" step="0.000001" min="0" {...register('yard_quantity')} />
+            </div>
+          </>
+        ) : (
         <div>
           <Label htmlFor="quantity" className="mb-1 block">
             Quantity {isBundleMode ? '(bundles)' : isYardMode ? '(yards)' : isWeight && unitOfMeasureValue ? `(${unitOfMeasureValue})` : ''}
@@ -421,6 +458,7 @@ export default function InventoryForm({
           />
           {errors.quantity && <p className="text-red-600 text-sm mt-1">{errors.quantity.message}</p>}
         </div>
+        )}
 
         <div>
           <Label htmlFor="reorder_level" className="mb-1 block">
@@ -439,7 +477,7 @@ export default function InventoryForm({
 
       {isBundleMode && (
         <p className="text-xs text-gray-500 -mt-2">
-          Opening stock and reorder levels are entered in bundles and saved as yards.
+          Opening stock and reorder levels are entered in bundles. 1 bundle = 100 yards.
         </p>
       )}
 

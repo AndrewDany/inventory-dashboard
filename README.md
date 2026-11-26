@@ -1,5 +1,22 @@
 # React + TypeScript + Vite
 
+## SaaS tenant database setup
+
+The SaaS deployment must use a **new, separate database**. The existing client's
+domain, deployment, and database remain independent and must not be pointed at
+this branch's tenant-aware API.
+
+For a fresh SaaS database, import `db/schema.sql`, then `db/seed.sql`. The schema
+creates tenant-owned tables and a development workspace. For a database that
+already contains a single workspace's data, take a backup and run
+`db/migration_enable_saas_tenant_isolation.sql` against the dedicated SaaS
+database to backfill its records into the bootstrap workspace. This is a
+one-time migration and must not be run on the existing client's production
+database.
+
+Do not run the legacy client-specific product-data migrations on the SaaS
+database. SaaS tenants must own their own inventory and operational data.
+
 This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
 
 Currently, two official plugins are available:

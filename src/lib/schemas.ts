@@ -20,6 +20,8 @@ export const inventoryItemSchema = z.object({
   bundle_yards: z.coerce.number().min(0).nullable().optional(),
   bundle_price: z.coerce.number().min(0).nullable().optional(),
   bundle_cost: z.coerce.number().min(0).nullable().optional(),
+  bundle_quantity: z.coerce.number().min(0).optional(),
+  yard_quantity: z.coerce.number().min(0).optional(),
   cut_size_mm: z.coerce.number().min(0).nullable().optional(),
 })
 

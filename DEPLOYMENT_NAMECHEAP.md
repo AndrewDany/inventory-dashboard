@@ -2,6 +2,8 @@
 
 This guide walks you through deploying the **Inventory Suite** with its **PHP 8 + MySQL Backend** and **React SPA Frontend** to Namecheap cPanel shared hosting (`public_html/`).
 
+> **Tenant-isolation branch:** This is the legacy single-tenant deployment guide. For the SaaS branch, follow the database separation and migration instructions in [`README.md`](./README.md). Never point the SaaS branch at the existing client's production database. The legacy product-data migrations below are not for tenant-enabled SaaS databases.
+
 ---
 
 ## 1. Prerequisites on Namecheap
@@ -93,6 +95,8 @@ public_html/
         ├── notifications.php
         └── reports.php
 ```
+
+Before deploying backend updates, back up the production database. On its first API request, the updated backend migrates legacy `org-default-0001` records to the active organization named for Sam-Dam and removes the old default/demo memberships. This keeps the data tenant-scoped instead of exposing it through the SaaS/demo workspace. The database user needs permission to create tables and update/delete rows for this one-time migration.
 
 Product images accept JPG, PNG, WebP, or GIF files up to 5 MB. The PHP process must be able to create and write to `api/storage/product-images/`; the folder is created on the first upload.
 

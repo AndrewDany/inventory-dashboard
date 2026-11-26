@@ -11,7 +11,8 @@ require_once __DIR__ . '/../config/notify.php';
 
 function handleSalesOrderRoutes(PDO $pdo, string $method, array $uriParts): void
 {
-    $auth = requireAuth();
+    $auth = requireAuth($pdo);
+    $organizationId = $auth['organization_id'];
     $id = $uriParts[1] ?? null;
     $subAction = $uriParts[2] ?? null;
 
@@ -23,16 +24,16 @@ function handleSalesOrderRoutes(PDO $pdo, string $method, array $uriParts): void
         if (round($amount, 2) < 0.01) jsonError('Payment amount must be at least GHC 0.01', 400);
 
         $pdo->beginTransaction();
-        $soStmt = $pdo->prepare('SELECT id, amount_paid FROM sales_orders WHERE id = ? FOR UPDATE');
-        $soStmt->execute([$id]);
+        $soStmt = $pdo->prepare('SELECT id, amount_paid FROM sales_orders WHERE id = ? AND organization_id = ? FOR UPDATE');
+        $soStmt->execute([$id, $organizationId]);
         $so = $soStmt->fetch();
         if (!$so) {
             $pdo->rollBack();
             jsonError('Sales order not found', 404);
         }
 
-        $totalStmt = $pdo->prepare('SELECT COALESCE(SUM(quantity_ordered * unit_price), 0) FROM sales_order_items WHERE so_id = ?');
-        $totalStmt->execute([$id]);
+        $totalStmt = $pdo->prepare('SELECT COALESCE(SUM(quantity_ordered * unit_price), 0) FROM sales_order_items WHERE so_id = ? AND organization_id = ?');
+        $totalStmt->execute([$id, $organizationId]);
         $total = (float)$totalStmt->fetchColumn();
         $balance = round($total - (float)$so['amount_paid'], 2);
         if (round($amount, 2) > $balance) {
@@ -46,10 +47,10 @@ function handleSalesOrderRoutes(PDO $pdo, string $method, array $uriParts): void
             jsonError('Invalid payment method', 400);
         }
         try {
-            $upStmt = $pdo->prepare('UPDATE sales_orders SET amount_paid = amount_paid + ? WHERE id = ?');
-            $upStmt->execute([round($amount, 2), $id]);
-            $paymentStmt = $pdo->prepare('INSERT INTO sales_order_payments (id, so_id, amount, payment_method, received_by) VALUES (?, ?, ?, ?, ?)');
-            $paymentStmt->execute([generateUuid(), $id, round($amount, 2), $paymentMethod, $auth['email'] ?? 'system']);
+            $upStmt = $pdo->prepare('UPDATE sales_orders SET amount_paid = amount_paid + ? WHERE id = ? AND organization_id = ?');
+            $upStmt->execute([round($amount, 2), $id, $organizationId]);
+            $paymentStmt = $pdo->prepare('INSERT INTO sales_order_payments (id, organization_id, so_id, amount, payment_method, received_by) VALUES (?, ?, ?, ?, ?, ?)');
+            $paymentStmt->execute([generateUuid(), $organizationId, $id, round($amount, 2), $paymentMethod, $auth['email'] ?? 'system']);
             $pdo->commit();
         } catch (Throwable $e) {
             $pdo->rollBack();
@@ -62,10 +63,14 @@ function handleSalesOrderRoutes(PDO $pdo, string $method, array $uriParts): void
     if ($id && $subAction === 'ship' && $method === 'POST') {
         if ($auth['role'] === 'demo') jsonError('Demo account cannot ship orders', 403);
         $input = getJsonInput();
-        $locationId = $input['location_id'] ?? null;
+        $locationId = trim((string)($input['location_id'] ?? ''));
+        $locationId = $locationId !== '' ? $locationId : null;
+        if ($locationId !== null) {
+            requireOrganizationLocation($pdo, $locationId, $organizationId);
+        }
 
-        $soStmt = $pdo->prepare('SELECT * FROM sales_orders WHERE id = ?');
-        $soStmt->execute([$id]);
+        $soStmt = $pdo->prepare('SELECT * FROM sales_orders WHERE id = ? AND organization_id = ?');
+        $soStmt->execute([$id, $organizationId]);
         $so = $soStmt->fetch();
         if (!$so) jsonError('Sales order not found', 404);
         if ($so['status'] === 'shipped') jsonError('Sales order is already shipped', 400);
@@ -74,8 +79,8 @@ function handleSalesOrderRoutes(PDO $pdo, string $method, array $uriParts): void
         // only enforced by disabling the button in the browser, which anyone
         // calling the API directly (or a future bug in the UI) could bypass.
         if ((int)($so['is_preorder'] ?? 0) === 1) {
-            $totalStmt = $pdo->prepare('SELECT COALESCE(SUM(quantity_ordered * unit_price), 0) FROM sales_order_items WHERE so_id = ?');
-            $totalStmt->execute([$id]);
+            $totalStmt = $pdo->prepare('SELECT COALESCE(SUM(quantity_ordered * unit_price), 0) FROM sales_order_items WHERE so_id = ? AND organization_id = ?');
+            $totalStmt->execute([$id, $organizationId]);
             $orderTotal = (float)$totalStmt->fetchColumn();
 
             if ((float)$so['amount_paid'] < $orderTotal - 0.01) {
@@ -85,8 +90,8 @@ function handleSalesOrderRoutes(PDO $pdo, string $method, array $uriParts): void
         }
 
         // Fetch items
-        $itemsStmt = $pdo->prepare('SELECT * FROM sales_order_items WHERE so_id = ?');
-        $itemsStmt->execute([$id]);
+        $itemsStmt = $pdo->prepare('SELECT * FROM sales_order_items WHERE so_id = ? AND organization_id = ?');
+        $itemsStmt->execute([$id, $organizationId]);
         $items = $itemsStmt->fetchAll();
 
         $pdo->beginTransaction();
@@ -97,8 +102,8 @@ function handleSalesOrderRoutes(PDO $pdo, string $method, array $uriParts): void
 
                 // 1. Check availability BEFORE touching anything (was previously
                 // silently allowed to oversell — floored at 0 with no error).
-                $findItem = $pdo->prepare('SELECT id, name, quantity FROM inventory_items WHERE sku = ? LIMIT 1');
-                $findItem->execute([$sku]);
+                $findItem = $pdo->prepare('SELECT id, name, quantity FROM inventory_items WHERE sku = ? AND organization_id = ? LIMIT 1');
+                $findItem->execute([$sku, $organizationId]);
                 $inv = $findItem->fetch();
 
                 if ($inv && (float)$inv['quantity'] < $qty) {
@@ -107,23 +112,23 @@ function handleSalesOrderRoutes(PDO $pdo, string $method, array $uriParts): void
 
                 if ($inv) {
                     $newQty = (float)$inv['quantity'] - $qty;
-                    $upInv = $pdo->prepare('UPDATE inventory_items SET quantity = ?, last_updated = NOW() WHERE id = ?');
-                    $upInv->execute([$newQty, $inv['id']]);
+                    $upInv = $pdo->prepare('UPDATE inventory_items SET quantity = ?, last_updated = NOW() WHERE id = ? AND organization_id = ?');
+                    $upInv->execute([$newQty, $inv['id'], $organizationId]);
 
                     // 2. Decrement FIFO batches, tracking the actual weighted-average
                     // cost of whichever batches this shipment drew from.
                     $rem = $qty;
                     $costTotal = 0.0;
                     $costedUnits = 0.0;
-                    $batchesStmt = $pdo->prepare('SELECT id, on_hand_quantity, unit_cost FROM inventory_batches WHERE sku = ? AND on_hand_quantity > 0 ORDER BY received_date ASC');
-                    $batchesStmt->execute([$sku]);
+                    $batchesStmt = $pdo->prepare('SELECT id, on_hand_quantity, unit_cost FROM inventory_batches WHERE sku = ? AND organization_id = ? AND on_hand_quantity > 0 ORDER BY received_date ASC');
+                    $batchesStmt->execute([$sku, $organizationId]);
                     $batches = $batchesStmt->fetchAll();
 
                     foreach ($batches as $b) {
                         if ($rem <= 0) break;
                         $take = min((float)$b['on_hand_quantity'], $rem);
-                        $upB = $pdo->prepare('UPDATE inventory_batches SET on_hand_quantity = on_hand_quantity - ? WHERE id = ?');
-                        $upB->execute([$take, $b['id']]);
+                        $upB = $pdo->prepare('UPDATE inventory_batches SET on_hand_quantity = on_hand_quantity - ? WHERE id = ? AND organization_id = ?');
+                        $upB->execute([$take, $b['id'], $organizationId]);
                         $costTotal += $take * (float)$b['unit_cost'];
                         $costedUnits += $take;
                         $rem -= $take;
@@ -131,9 +136,10 @@ function handleSalesOrderRoutes(PDO $pdo, string $method, array $uriParts): void
                     $weightedUnitCost = $costedUnits > 0 ? $costTotal / $costedUnits : null;
 
                     // 3. Log stock movement
-                    $movStmt = $pdo->prepare('INSERT INTO stock_movements (id, item_id, item_name, change_amount, reason, location_id, user_email) VALUES (?, ?, ?, ?, ?, ?, ?)');
+                    $movStmt = $pdo->prepare('INSERT INTO stock_movements (id, organization_id, item_id, item_name, change_amount, reason, location_id, user_email) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
                     $movStmt->execute([
                         generateUuid(),
+                        $organizationId,
                         $inv['id'],
                         $inv['name'],
                         -$qty,
@@ -145,9 +151,10 @@ function handleSalesOrderRoutes(PDO $pdo, string $method, array $uriParts): void
                     // Audit Trail + Activity Log: previously never logged at all
                     // for a sale/fulfillment -- Stock Movements captured it, but
                     // neither of these two pages ever showed a fulfillment happened.
-                    $auditStmt = $pdo->prepare('INSERT INTO audit_events (id, event_type, entity_type, entity_id, sku, quantity_delta, unit_cost, actor_user_email) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+                    $auditStmt = $pdo->prepare('INSERT INTO audit_events (id, organization_id, event_type, entity_type, entity_id, sku, quantity_delta, unit_cost, actor_user_email) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
                     $auditStmt->execute([
                         generateUuid(),
+                        $organizationId,
                         'sale_fulfilled',
                         'sales_order_item',
                         $line['id'],
@@ -157,9 +164,10 @@ function handleSalesOrderRoutes(PDO $pdo, string $method, array $uriParts): void
                         $auth['email'] ?? 'system'
                     ]);
 
-                    $actStmt = $pdo->prepare('INSERT INTO activity_logs (id, user_id, user_email, action, item_name, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+                    $actStmt = $pdo->prepare('INSERT INTO activity_logs (id, organization_id, user_id, user_email, action, item_name, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
                     $actStmt->execute([
                         generateUuid(),
+                        $organizationId,
                         $auth['sub'] ?? null,
                         $auth['email'] ?? 'system',
                         'fulfilled',
@@ -176,13 +184,13 @@ function handleSalesOrderRoutes(PDO $pdo, string $method, array $uriParts): void
                 // This column exists on the schema (see db/schema.sql) — writing to it here
                 // is required for financials.php's COGS_SUBQUERY to use real per-sale cost
                 // instead of falling back to its batch-lookup-by-date approximation.
-                $upSoi = $pdo->prepare('UPDATE sales_order_items SET quantity_shipped = quantity_ordered, unit_cost = ? WHERE id = ?');
-                $upSoi->execute([$weightedUnitCost, $line['id']]);
+                $upSoi = $pdo->prepare('UPDATE sales_order_items SET quantity_shipped = quantity_ordered, unit_cost = ? WHERE id = ? AND organization_id = ?');
+                $upSoi->execute([$weightedUnitCost, $line['id'], $organizationId]);
             }
 
             // Mark SO as shipped
-            $upSo = $pdo->prepare('UPDATE sales_orders SET status = "shipped", updated_at = NOW() WHERE id = ?');
-            $upSo->execute([$id]);
+            $upSo = $pdo->prepare('UPDATE sales_orders SET status = "shipped", updated_at = NOW() WHERE id = ? AND organization_id = ?');
+            $upSo->execute([$id, $organizationId]);
 
             $pdo->commit();
             jsonSuccess(['status' => 'shipped'], 200, 'Sales order shipped and inventory updated');
@@ -194,18 +202,18 @@ function handleSalesOrderRoutes(PDO $pdo, string $method, array $uriParts): void
 
     // Single SO Details
     if ($id) {
-        $stmt = $pdo->prepare('SELECT * FROM sales_orders WHERE id = ?');
-        $stmt->execute([$id]);
+        $stmt = $pdo->prepare('SELECT * FROM sales_orders WHERE id = ? AND organization_id = ?');
+        $stmt->execute([$id, $organizationId]);
         $so = $stmt->fetch();
         if (!$so) jsonError('Sales order not found', 404);
 
         $itemsStmt = $pdo->prepare('
             SELECT soi.*, i.name as item_name
             FROM sales_order_items soi
-            LEFT JOIN inventory_items i ON i.sku = soi.sku
-            WHERE soi.so_id = ?
+            LEFT JOIN inventory_items i ON i.sku = soi.sku AND i.organization_id = soi.organization_id
+            WHERE soi.so_id = ? AND soi.organization_id = ?
         ');
-        $itemsStmt->execute([$id]);
+        $itemsStmt->execute([$id, $organizationId]);
         $so['items'] = $itemsStmt->fetchAll();
 
         jsonSuccess($so);
@@ -213,27 +221,29 @@ function handleSalesOrderRoutes(PDO $pdo, string $method, array $uriParts): void
 
     // List SOs: GET /api/sales-orders
     if ($method === 'GET') {
-        $stmt = $pdo->query('
+        $stmt = $pdo->prepare('
             SELECT so.*,
-                   (SELECT COUNT(*) FROM sales_order_items WHERE so_id = so.id) as item_count,
-                   (SELECT SUM(quantity_ordered * unit_price) FROM sales_order_items WHERE so_id = so.id) as total_amount
+                   (SELECT COUNT(*) FROM sales_order_items WHERE so_id = so.id AND organization_id = so.organization_id) as item_count,
+                   (SELECT SUM(quantity_ordered * unit_price) FROM sales_order_items WHERE so_id = so.id AND organization_id = so.organization_id) as total_amount
             FROM sales_orders so
+            WHERE so.organization_id = ?
             ORDER BY so.created_at DESC
         ');
+        $stmt->execute([$organizationId]);
         $orders = $stmt->fetchAll();
 
         foreach ($orders as &$order) {
             $itemQuery = $pdo->prepare('
                 SELECT soi.*, i.name as item_name
                 FROM sales_order_items soi
-                LEFT JOIN inventory_items i ON i.sku = soi.sku
-                WHERE soi.so_id = ?
+                LEFT JOIN inventory_items i ON i.sku = soi.sku AND i.organization_id = soi.organization_id
+                WHERE soi.so_id = ? AND soi.organization_id = ?
             ');
-            $itemQuery->execute([$order['id']]);
+            $itemQuery->execute([$order['id'], $organizationId]);
             $order['items'] = $itemQuery->fetchAll();
 
-            $paymentQuery = $pdo->prepare('SELECT id, amount, payment_method, received_by, paid_at FROM sales_order_payments WHERE so_id = ? ORDER BY paid_at DESC');
-            $paymentQuery->execute([$order['id']]);
+            $paymentQuery = $pdo->prepare('SELECT id, amount, payment_method, received_by, paid_at FROM sales_order_payments WHERE so_id = ? AND organization_id = ? ORDER BY paid_at DESC');
+            $paymentQuery->execute([$order['id'], $organizationId]);
             $order['payments'] = $paymentQuery->fetchAll();
         }
 
@@ -265,28 +275,29 @@ function handleSalesOrderRoutes(PDO $pdo, string $method, array $uriParts): void
         try {
             $stmt = $pdo->prepare('
                 INSERT INTO sales_orders
-                    (id, so_number, status, notes, customer_name, customer_phone, is_preorder,
+                    (id, organization_id, so_number, status, notes, customer_name, customer_phone, is_preorder,
                      fulfillment_method, delivery_address, deposit_amount, amount_paid, created_by)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ');
             $stmt->execute([
-                $soId, $soNumber, 'confirmed', $notes, $customerName, $customerPhone, $isPreorder,
+                $soId, $organizationId, $soNumber, 'confirmed', $notes, $customerName, $customerPhone, $isPreorder,
                 $fulfillmentMethod, $deliveryAddress, $depositAmount, $depositAmount,
                 $auth['email'] ?? 'system'
             ]);
 
             $itemStmt = $pdo->prepare('
-                INSERT INTO sales_order_items (id, so_id, sku, inventory_item_id, quantity_ordered, quantity_shipped, unit_price, currency)
-                VALUES (?, ?, ?, ?, ?, 0, ?, ?)
+                INSERT INTO sales_order_items (id, organization_id, so_id, sku, inventory_item_id, quantity_ordered, quantity_shipped, unit_price, currency)
+                VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
             ');
 
             foreach ($items as $line) {
-                $findItem = $pdo->prepare('SELECT id FROM inventory_items WHERE sku = ? LIMIT 1');
-                $findItem->execute([$line['sku']]);
+                $findItem = $pdo->prepare('SELECT id FROM inventory_items WHERE sku = ? AND organization_id = ? LIMIT 1');
+                $findItem->execute([$line['sku'], $organizationId]);
                 $invItemId = $findItem->fetchColumn() ?: null;
 
                 $itemStmt->execute([
                     generateUuid(),
+                    $organizationId,
                     $soId,
                     $line['sku'],
                     $invItemId,
@@ -309,7 +320,8 @@ function handleSalesOrderRoutes(PDO $pdo, string $method, array $uriParts): void
 
 function handlePosCheckout(PDO $pdo, string $method): void
 {
-    $auth = requireAuth();
+    $auth = requireAuth($pdo);
+    $organizationId = $auth['organization_id'];
     if ($method !== 'POST') jsonError('Method not allowed', 405);
     if ($auth['role'] === 'demo') jsonError('Demo account cannot process POS sales', 403);
 
@@ -356,10 +368,10 @@ function handlePosCheckout(PDO $pdo, string $method): void
     $pdo->beginTransaction();
     try {
         if ($customerPhone !== '') {
-            $customerStmt = $pdo->prepare('INSERT INTO customers (id, full_name, phone, email, delivery_address, first_purchase_at, last_purchase_at) VALUES (?, ?, ?, ?, ?, NOW(), NOW()) ON DUPLICATE KEY UPDATE full_name = VALUES(full_name), email = VALUES(email), delivery_address = VALUES(delivery_address), last_purchase_at = NOW()');
-            $customerStmt->execute([generateUuid(), $customerName, $customerPhone, $customerEmail, $shippingAddress]);
-            $findCustomer = $pdo->prepare('SELECT id, credit_limit FROM customers WHERE phone = ? FOR UPDATE');
-            $findCustomer->execute([$customerPhone]);
+            $customerStmt = $pdo->prepare('INSERT INTO customers (id, organization_id, full_name, phone, email, delivery_address, first_purchase_at, last_purchase_at) VALUES (?, ?, ?, ?, ?, ?, NOW(), NOW()) ON DUPLICATE KEY UPDATE full_name = VALUES(full_name), email = VALUES(email), delivery_address = VALUES(delivery_address), last_purchase_at = NOW()');
+            $customerStmt->execute([generateUuid(), $organizationId, $customerName, $customerPhone, $customerEmail, $shippingAddress]);
+            $findCustomer = $pdo->prepare('SELECT id, credit_limit FROM customers WHERE phone = ? AND organization_id = ? FOR UPDATE');
+            $findCustomer->execute([$customerPhone, $organizationId]);
             $customer = $findCustomer->fetch();
             $customerId = $customer['id'] ?? null;
             $customerCreditLimit = (float)($customer['credit_limit'] ?? 0);
@@ -369,12 +381,12 @@ function handlePosCheckout(PDO $pdo, string $method): void
                     FROM (
                         SELECT so.id, so.amount_paid, COALESCE(SUM(soi.quantity_ordered * soi.unit_price), 0) AS total_amount
                         FROM sales_orders so
-                        LEFT JOIN sales_order_items soi ON soi.so_id = so.id
-                        WHERE so.customer_id = ?
+                        LEFT JOIN sales_order_items soi ON soi.so_id = so.id AND soi.organization_id = so.organization_id
+                        WHERE so.customer_id = ? AND so.organization_id = ?
                         GROUP BY so.id, so.amount_paid
                     ) order_totals
                 ');
-                $balanceStmt->execute([$customerId]);
+                $balanceStmt->execute([$customerId, $organizationId]);
                 $existingCustomerBalance = (float)$balanceStmt->fetchColumn();
             }
         }
@@ -384,8 +396,8 @@ function handlePosCheckout(PDO $pdo, string $method): void
 
         // 1. Create completed sales order
         $initialPaid = 0;
-        $stmt = $pdo->prepare('INSERT INTO sales_orders (id, so_number, status, notes, customer_name, customer_phone, customer_id, due_date, amount_paid, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
-        $stmt->execute([$soId, $soNumber, 'shipped', "POS ($paymentMethod): $notes", $customerName, $customerPhone ?: null, $customerId, $paymentMethod === 'Credit' ? $dueDate : null, $initialPaid, $auth['email'] ?? 'system']);
+        $stmt = $pdo->prepare('INSERT INTO sales_orders (id, organization_id, so_number, status, notes, customer_name, customer_phone, customer_id, due_date, amount_paid, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+        $stmt->execute([$soId, $organizationId, $soNumber, 'shipped', "POS ($paymentMethod): $notes", $customerName, $customerPhone ?: null, $customerId, $paymentMethod === 'Credit' ? $dueDate : null, $initialPaid, $auth['email'] ?? 'system']);
 
         foreach ($items as $line) {
             $itemId = $line['id'] ?? null;
@@ -407,8 +419,8 @@ function handlePosCheckout(PDO $pdo, string $method): void
             }
 
             // Check availability before selling (POS previously allowed oversell too)
-            $checkStmt = $pdo->prepare('SELECT id, quantity, unit_of_measure, unit_price, unit_cost, bundle_yards, bundle_price, cut_size_mm FROM inventory_items WHERE id = ? OR sku = ? LIMIT 1');
-            $checkStmt->execute([$itemId, $sku]);
+            $checkStmt = $pdo->prepare('SELECT id, quantity, bundle_quantity, yard_quantity, unit_of_measure, unit_price, unit_cost, bundle_yards, bundle_price, cut_size_mm FROM inventory_items WHERE organization_id = ? AND (id = ? OR sku = ?) LIMIT 1');
+            $checkStmt->execute([$organizationId, $itemId, $sku]);
             $stockItem = $checkStmt->fetch();
             if ($stockItem) {
                 $itemId = $stockItem['id'];
@@ -420,8 +432,11 @@ function handlePosCheckout(PDO $pdo, string $method): void
                         if (abs($saleQty - round($saleQty)) > 0.000001) {
                             throw new Exception("{$sku} bundles must be sold in whole numbers");
                         }
-                            $qty = round($saleQty * 100, 6);
+                        $qty = $saleQty;
                         $price = (float)$stockItem['bundle_price'];
+                        $availableQty = isset($stockItem['bundle_quantity'])
+                            ? (float)$stockItem['bundle_quantity']
+                            : 0;
                     } elseif ($saleUnit === 'cut') {
                         if ((float)$stockItem['cut_size_mm'] <= 0) {
                             throw new Exception("{$sku} has no configured cut length");
@@ -432,16 +447,23 @@ function handlePosCheckout(PDO $pdo, string $method): void
                         $cutLength = (float)$stockItem['cut_size_mm'];
                         $qty = round($saleQty * $cutLength / 914.4, 6);
                         $price = round((float)$stockItem['unit_price'] * $cutLength / 914.4, 2);
+                        $availableQty = isset($stockItem['yard_quantity'])
+                            ? (float)$stockItem['yard_quantity']
+                            : (float)$stockItem['quantity'];
                     } elseif ($saleUnit === 'yard') {
                         $qty = $saleQty;
                         $price = (float)$stockItem['unit_price'];
+                        $availableQty = isset($stockItem['yard_quantity'])
+                            ? (float)$stockItem['yard_quantity']
+                            : (float)$stockItem['quantity'];
                     } else {
                         throw new Exception("Invalid sale unit for yard product {$sku}");
                     }
                 } elseif ($saleUnit === 'unit') {
                     $qty = $saleQty;
+                    $availableQty = (float)$stockItem['quantity'];
                 }
-                $curQty = (float)$stockItem['quantity'];
+                $curQty = isset($availableQty) ? $availableQty : (float)$stockItem['quantity'];
                 if ($curQty < $qty) {
                     throw new Exception("Insufficient stock for {$sku}: need {$qty}, have {$curQty}");
                 }
@@ -459,15 +481,15 @@ function handlePosCheckout(PDO $pdo, string $method): void
             $rem = $qty;
             $costTotal = 0.0;
             $costedUnits = 0.0;
-            $batchesStmt = $pdo->prepare('SELECT id, on_hand_quantity, unit_cost FROM inventory_batches WHERE sku = ? AND on_hand_quantity > 0 ORDER BY received_date ASC');
-            $batchesStmt->execute([$sku]);
+            $batchesStmt = $pdo->prepare('SELECT id, on_hand_quantity, unit_cost FROM inventory_batches WHERE sku = ? AND organization_id = ? AND on_hand_quantity > 0 ORDER BY received_date ASC');
+            $batchesStmt->execute([$sku, $organizationId]);
             $batches = $batchesStmt->fetchAll();
 
             foreach ($batches as $b) {
                 if ($rem <= 0) break;
                 $take = min((float)$b['on_hand_quantity'], $rem);
-                $upB = $pdo->prepare('UPDATE inventory_batches SET on_hand_quantity = on_hand_quantity - ? WHERE id = ?');
-                $upB->execute([$take, $b['id']]);
+                $upB = $pdo->prepare('UPDATE inventory_batches SET on_hand_quantity = on_hand_quantity - ? WHERE id = ? AND organization_id = ?');
+                $upB->execute([$take, $b['id'], $organizationId]);
                 $costTotal += $take * (float)$b['unit_cost'];
                 $costedUnits += $take;
                 $rem -= $take;
@@ -480,35 +502,45 @@ function handlePosCheckout(PDO $pdo, string $method): void
 
             // Insert sales order item WITH real per-sale cost captured
             $itemStmt = $pdo->prepare('
-                INSERT INTO sales_order_items (id, so_id, sku, inventory_item_id, quantity_ordered, quantity_shipped, unit_price, discount_amount, sale_unit, unit_cost)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO sales_order_items (id, organization_id, so_id, sku, inventory_item_id, quantity_ordered, quantity_shipped, unit_price, discount_amount, sale_unit, unit_cost)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ');
-            $itemStmt->execute([generateUuid(), $soId, $sku, $itemId, $saleQty, $saleQty, $price, $discountAmount, $saleUnit, $weightedUnitCost]);
+            $itemStmt->execute([generateUuid(), $organizationId, $soId, $sku, $itemId, $saleQty, $saleQty, $price, $discountAmount, $saleUnit, $weightedUnitCost]);
 
             // Decrement inventory item quantity
             if ($itemId) {
-                $upInv = $pdo->prepare('UPDATE inventory_items SET quantity = quantity - ?, last_updated = NOW() WHERE id = ?');
-                $upInv->execute([$qty, $itemId]);
+                if ($stockItem && $stockItem['unit_of_measure'] === 'yard' && $saleUnit === 'bundle') {
+                    $upInv = $pdo->prepare('UPDATE inventory_items SET bundle_quantity = GREATEST(0, bundle_quantity - ?), quantity = GREATEST(0, quantity - ?), last_updated = NOW() WHERE id = ? AND organization_id = ?');
+                    $upInv->execute([$saleQty, $saleQty * 100, $itemId, $organizationId]);
+                } elseif ($stockItem && $stockItem['unit_of_measure'] === 'yard') {
+                    $upInv = $pdo->prepare('UPDATE inventory_items SET yard_quantity = GREATEST(0, yard_quantity - ?), quantity = GREATEST(0, quantity - ?), last_updated = NOW() WHERE id = ? AND organization_id = ?');
+                    $upInv->execute([$qty, $qty, $itemId, $organizationId]);
+                } else {
+                    $upInv = $pdo->prepare('UPDATE inventory_items SET quantity = quantity - ?, last_updated = NOW() WHERE id = ? AND organization_id = ?');
+                    $upInv->execute([$qty, $itemId, $organizationId]);
+                }
             } else {
-                $upInv = $pdo->prepare('UPDATE inventory_items SET quantity = GREATEST(0, quantity - ?), last_updated = NOW() WHERE sku = ?');
-                $upInv->execute([$qty, $sku]);
+                $upInv = $pdo->prepare('UPDATE inventory_items SET quantity = GREATEST(0, quantity - ?), last_updated = NOW() WHERE sku = ? AND organization_id = ?');
+                $upInv->execute([$qty, $sku, $organizationId]);
             }
 
             // Stock movement audit
-            $movStmt = $pdo->prepare('INSERT INTO stock_movements (id, item_id, item_name, change_amount, reason, user_email) VALUES (?, ?, ?, ?, ?, ?)');
+            $movStmt = $pdo->prepare('INSERT INTO stock_movements (id, organization_id, item_id, item_name, change_amount, reason, user_email) VALUES (?, ?, ?, ?, ?, ?, ?)');
             $movStmt->execute([
                 generateUuid(),
+                $organizationId,
                 $itemId,
                 $line['name'] ?? $sku,
-                -$qty,
+                -($saleUnit === 'bundle' ? $saleQty * 100 : $qty),
                 'sale',
                 $auth['email'] ?? 'system'
             ]);
 
             // Audit Trail + Activity Log for POS sales -- same gap as ship.
-            $auditStmt = $pdo->prepare('INSERT INTO audit_events (id, event_type, entity_type, entity_id, sku, quantity_delta, unit_cost, actor_user_email) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+            $auditStmt = $pdo->prepare('INSERT INTO audit_events (id, organization_id, event_type, entity_type, entity_id, sku, quantity_delta, unit_cost, actor_user_email) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
             $auditStmt->execute([
                 generateUuid(),
+                $organizationId,
                 'pos_sale',
                 'sales_order',
                 $soId,
@@ -518,9 +550,10 @@ function handlePosCheckout(PDO $pdo, string $method): void
                 $auth['email'] ?? 'system'
             ]);
 
-            $actStmt = $pdo->prepare('INSERT INTO activity_logs (id, user_id, user_email, action, item_name, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+            $actStmt = $pdo->prepare('INSERT INTO activity_logs (id, organization_id, user_id, user_email, action, item_name, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
             $actStmt->execute([
                 generateUuid(),
+                $organizationId,
                 $auth['sub'] ?? null,
                 $auth['email'] ?? 'system',
                 'POS sale',
@@ -545,16 +578,16 @@ function handlePosCheckout(PDO $pdo, string $method): void
                 throw new Exception("Credit limit exceeded. Available credit: GHC {$available}");
             }
             if ($depositAmount > 0) {
-                $updateDeposit = $pdo->prepare('UPDATE sales_orders SET amount_paid = ? WHERE id = ?');
-                $updateDeposit->execute([$depositAmount, $soId]);
-                $depositStmt = $pdo->prepare('INSERT INTO sales_order_payments (id, so_id, amount, payment_method, received_by) VALUES (?, ?, ?, ?, ?)');
-                $depositStmt->execute([generateUuid(), $soId, $depositAmount, $depositMethod . ' (initial deposit)', $auth['email'] ?? 'system']);
+                $updateDeposit = $pdo->prepare('UPDATE sales_orders SET amount_paid = ? WHERE id = ? AND organization_id = ?');
+                $updateDeposit->execute([$depositAmount, $soId, $organizationId]);
+                $depositStmt = $pdo->prepare('INSERT INTO sales_order_payments (id, organization_id, so_id, amount, payment_method, received_by) VALUES (?, ?, ?, ?, ?, ?)');
+                $depositStmt->execute([generateUuid(), $organizationId, $soId, $depositAmount, $depositMethod . ' (initial deposit)', $auth['email'] ?? 'system']);
             }
         } else {
-            $updateTotal = $pdo->prepare('UPDATE sales_orders SET amount_paid = ? WHERE id = ?');
-            $updateTotal->execute([$totalSale, $soId]);
-            $paymentStmt = $pdo->prepare('INSERT INTO sales_order_payments (id, so_id, amount, payment_method, received_by) VALUES (?, ?, ?, ?, ?)');
-            $paymentStmt->execute([generateUuid(), $soId, round($totalSale, 2), $paymentMethod, $auth['email'] ?? 'system']);
+            $updateTotal = $pdo->prepare('UPDATE sales_orders SET amount_paid = ? WHERE id = ? AND organization_id = ?');
+            $updateTotal->execute([$totalSale, $soId, $organizationId]);
+            $paymentStmt = $pdo->prepare('INSERT INTO sales_order_payments (id, organization_id, so_id, amount, payment_method, received_by) VALUES (?, ?, ?, ?, ?, ?)');
+            $paymentStmt->execute([generateUuid(), $organizationId, $soId, round($totalSale, 2), $paymentMethod, $auth['email'] ?? 'system']);
         }
         $pdo->commit();
 
@@ -563,6 +596,7 @@ function handlePosCheckout(PDO $pdo, string $method): void
         if ($totalSale >= $largeSaleThreshold) {
             createNotification(
                 $pdo,
+                $auth['organization_id'],
                 "Large sale: {$soNumber}",
                 'GHC ' . number_format($totalSale, 2) . " to {$customerName} ({$paymentMethod}). Sold by " . ($auth['email'] ?? 'system') . '.',
                 'info',

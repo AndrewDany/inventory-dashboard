@@ -11,44 +11,49 @@ require_once __DIR__ . '/../config/notify.php';
 
 function handleMovementRoutes(PDO $pdo, string $method): void
 {
-    $auth = requireAuth();
+    $auth = requireAuth($pdo);
+    $organizationId = $auth['organization_id'];
     if ($method !== 'GET') jsonError('Method not allowed', 405);
 
     $limit = isset($_GET['limit']) ? (int)$_GET['limit'] : 100;
-    $stmt = $pdo->prepare('SELECT * FROM stock_movements ORDER BY created_at DESC LIMIT ?');
-    $stmt->execute([$limit]);
+    $stmt = $pdo->prepare('SELECT * FROM stock_movements WHERE organization_id = ? ORDER BY created_at DESC LIMIT ?');
+    $stmt->execute([$organizationId, $limit]);
     jsonSuccess($stmt->fetchAll());
 }
 
 function handleBatchRoutes(PDO $pdo, string $method, array $uriParts): void
 {
-    $auth = requireAuth();
+    $auth = requireAuth($pdo);
+    $organizationId = $auth['organization_id'];
     $id = $uriParts[1] ?? null;
 
     if ($id) {
         if ($method === 'PATCH' || $method === 'PUT') {
             if ($auth['role'] === 'demo') jsonError('Demo account cannot modify batches', 403);
             $input = getJsonInput();
-            $stmt = $pdo->prepare('UPDATE inventory_batches SET on_hand_quantity = ?, unit_cost = ?, expiry_date = ?, updated_at = NOW() WHERE id = ?');
+            $stmt = $pdo->prepare('UPDATE inventory_batches SET on_hand_quantity = ?, unit_cost = ?, expiry_date = ?, updated_at = NOW() WHERE id = ? AND organization_id = ?');
             $stmt->execute([
                 (float)($input['on_hand_quantity'] ?? 0),
                 (float)($input['unit_cost'] ?? 0.00),
                 $input['expiry_date'] ?? null,
-                $id
+                $id,
+                $organizationId
             ]);
-            $fetch = $pdo->prepare('SELECT * FROM inventory_batches WHERE id = ?');
-            $fetch->execute([$id]);
+            $fetch = $pdo->prepare('SELECT * FROM inventory_batches WHERE id = ? AND organization_id = ?');
+            $fetch->execute([$id, $organizationId]);
             jsonSuccess($fetch->fetch());
         }
     }
 
     if ($method === 'GET') {
-        $stmt = $pdo->query('
+        $stmt = $pdo->prepare('
             SELECT b.*, i.name as item_name, i.location_id
             FROM inventory_batches b
-            LEFT JOIN inventory_items i ON i.sku = b.sku
+            LEFT JOIN inventory_items i ON i.sku = b.sku AND i.organization_id = b.organization_id
+            WHERE b.organization_id = ?
             ORDER BY b.received_date DESC
         ');
+        $stmt->execute([$organizationId]);
         jsonSuccess($stmt->fetchAll());
     }
 
@@ -57,16 +62,19 @@ function handleBatchRoutes(PDO $pdo, string $method, array $uriParts): void
 
 function handleAdjustmentRoutes(PDO $pdo, string $method, array $uriParts = []): void
 {
-    $auth = requireAuth();
+    $auth = requireAuth($pdo);
+    $organizationId = $auth['organization_id'];
 
     if ($method === 'GET') {
-        $stmt = $pdo->query('
+        $stmt = $pdo->prepare('
             SELECT a.*, l.name as location_name, i.name as item_name
             FROM inventory_adjustments a
-            LEFT JOIN locations l ON l.id = a.location_id
-            LEFT JOIN inventory_items i ON i.sku = a.sku
+            LEFT JOIN locations l ON l.id = a.location_id AND l.organization_id = a.organization_id
+            LEFT JOIN inventory_items i ON i.sku = a.sku AND i.organization_id = a.organization_id
+            WHERE a.organization_id = ?
             ORDER BY a.created_at DESC
         ');
+        $stmt->execute([$organizationId]);
         jsonSuccess($stmt->fetchAll());
     }
 
@@ -87,10 +95,11 @@ function handleAdjustmentRoutes(PDO $pdo, string $method, array $uriParts = []):
         if (empty($sku) || empty($locationId) || $quantityDelta === 0) {
             jsonError('SKU, location, and non-zero quantity delta are required', 400);
         }
+        requireOrganizationLocation($pdo, $locationId, $organizationId);
 
         // Find matching item
-        $itemStmt = $pdo->prepare('SELECT id, name, quantity, unit_price, unit_cost FROM inventory_items WHERE sku = ? LIMIT 1');
-        $itemStmt->execute([$sku]);
+        $itemStmt = $pdo->prepare('SELECT id, name, quantity, unit_price, unit_cost FROM inventory_items WHERE sku = ? AND organization_id = ? LIMIT 1');
+        $itemStmt->execute([$sku, $organizationId]);
         $item = $itemStmt->fetch();
 
         if (!$item) {
@@ -104,11 +113,12 @@ function handleAdjustmentRoutes(PDO $pdo, string $method, array $uriParts = []):
         try {
             // 1. Insert adjustment record
             $stmt = $pdo->prepare('
-                INSERT INTO inventory_adjustments (id, adjustment_number, inventory_item_id, sku, location_id, quantity_delta, reason, notes, created_by)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO inventory_adjustments (id, organization_id, adjustment_number, inventory_item_id, sku, location_id, quantity_delta, reason, notes, created_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ');
             $stmt->execute([
                 $adjId,
+                $organizationId,
                 $adjNumber,
                 $item['id'],
                 $sku,
@@ -121,8 +131,8 @@ function handleAdjustmentRoutes(PDO $pdo, string $method, array $uriParts = []):
 
             // 2. Update inventory_items on_hand quantity
             $newQty = max(0, (float)$item['quantity'] + $quantityDelta);
-            $updateItem = $pdo->prepare('UPDATE inventory_items SET quantity = ?, last_updated = NOW() WHERE id = ?');
-            $updateItem->execute([$newQty, $item['id']]);
+            $updateItem = $pdo->prepare('UPDATE inventory_items SET quantity = ?, last_updated = NOW() WHERE id = ? AND organization_id = ?');
+            $updateItem->execute([$newQty, $item['id'], $organizationId]);
 
             // 2b. Keep inventory_batches in sync -- this was previously never
             // touched here, so any stock added or removed purely through an
@@ -135,11 +145,12 @@ function handleAdjustmentRoutes(PDO $pdo, string $method, array $uriParts = []):
                 // same as Purchase Order receiving or the Add Item form does.
                 $costForBatch = $unitCost ?? (float)($item['unit_cost'] ?? $item['unit_price'] ?? 0);
                 $batchStmt = $pdo->prepare('
-                    INSERT INTO inventory_batches (id, sku, inventory_item_id, batch_code, initial_quantity, on_hand_quantity, unit_cost)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO inventory_batches (id, organization_id, sku, inventory_item_id, batch_code, initial_quantity, on_hand_quantity, unit_cost)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ');
                 $batchStmt->execute([
                     generateUuid(),
+                    $organizationId,
                     $sku,
                     $item['id'],
                     'ADJ-' . strtoupper(substr(uniqid(), -6)),
@@ -154,23 +165,24 @@ function handleAdjustmentRoutes(PDO $pdo, string $method, array $uriParts = []):
                 // drifted (e.g. from adjustments made before this fix), this
                 // won't go negative or throw; it just removes what it can find.
                 $rem = abs($quantityDelta);
-                $batchesStmt = $pdo->prepare('SELECT id, on_hand_quantity FROM inventory_batches WHERE sku = ? AND on_hand_quantity > 0 ORDER BY received_date ASC');
-                $batchesStmt->execute([$sku]);
+                $batchesStmt = $pdo->prepare('SELECT id, on_hand_quantity FROM inventory_batches WHERE sku = ? AND organization_id = ? AND on_hand_quantity > 0 ORDER BY received_date ASC');
+                $batchesStmt->execute([$sku, $organizationId]);
                 $batches = $batchesStmt->fetchAll();
 
                 foreach ($batches as $b) {
                     if ($rem <= 0) break;
                     $take = min((float)$b['on_hand_quantity'], $rem);
-                    $upB = $pdo->prepare('UPDATE inventory_batches SET on_hand_quantity = on_hand_quantity - ? WHERE id = ?');
-                    $upB->execute([$take, $b['id']]);
+                    $upB = $pdo->prepare('UPDATE inventory_batches SET on_hand_quantity = on_hand_quantity - ? WHERE id = ? AND organization_id = ?');
+                    $upB->execute([$take, $b['id'], $organizationId]);
                     $rem -= $take;
                 }
             }
 
             // 3. Log stock movement
-            $movStmt = $pdo->prepare('INSERT INTO stock_movements (id, item_id, item_name, change_amount, reason, location_id, user_email) VALUES (?, ?, ?, ?, ?, ?, ?)');
+            $movStmt = $pdo->prepare('INSERT INTO stock_movements (id, organization_id, item_id, item_name, change_amount, reason, location_id, user_email) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
             $movStmt->execute([
                 generateUuid(),
+                $organizationId,
                 $item['id'],
                 $item['name'],
                 $quantityDelta,
@@ -180,9 +192,10 @@ function handleAdjustmentRoutes(PDO $pdo, string $method, array $uriParts = []):
             ]);
 
             // 4. Record audit event
-            $auditStmt = $pdo->prepare('INSERT INTO audit_events (id, event_type, entity_type, entity_id, sku, quantity_delta, actor_user_email) VALUES (?, ?, ?, ?, ?, ?, ?)');
+            $auditStmt = $pdo->prepare('INSERT INTO audit_events (id, organization_id, event_type, entity_type, entity_id, sku, quantity_delta, actor_user_email) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
             $auditStmt->execute([
                 generateUuid(),
+                $organizationId,
                 'stock_adjustment',
                 'inventory_item',
                 $item['id'],
@@ -198,6 +211,7 @@ function handleAdjustmentRoutes(PDO $pdo, string $method, array $uriParts = []):
             if ($quantityDelta < 0) {
                 createNotification(
                     $pdo,
+                    $auth['organization_id'],
                     "Stock reduced: {$item['name']} ({$sku})",
                     "{$adjNumber}: " . abs($quantityDelta) . " units removed (reason: {$reason}). New quantity: {$newQty}. By " . ($auth['email'] ?? 'system') . '.',
                     'warning',
@@ -232,11 +246,12 @@ function handleAdjustmentRoutes(PDO $pdo, string $method, array $uriParts = []):
         if (!in_array($reason, $allowedReasons, true)) {
             jsonError('Invalid adjustment reason', 400);
         }
+        requireOrganizationLocation($pdo, $locationId, $organizationId);
 
         $pdo->beginTransaction();
         try {
-            $adjustmentStmt = $pdo->prepare('SELECT * FROM inventory_adjustments WHERE id = ? FOR UPDATE');
-            $adjustmentStmt->execute([$id]);
+            $adjustmentStmt = $pdo->prepare('SELECT * FROM inventory_adjustments WHERE id = ? AND organization_id = ? FOR UPDATE');
+            $adjustmentStmt->execute([$id, $organizationId]);
             $adjustment = $adjustmentStmt->fetch();
             if (!$adjustment) {
                 $pdo->rollBack();
@@ -249,11 +264,11 @@ function handleAdjustmentRoutes(PDO $pdo, string $method, array $uriParts = []):
             $itemQuery = $pdo->prepare(
                 'SELECT id, sku, name, quantity, unit_price, unit_cost
                  FROM inventory_items
-                 WHERE sku IN (' . implode(',', array_fill(0, count($skus), '?')) . ')
+                 WHERE organization_id = ? AND sku IN (' . implode(',', array_fill(0, count($skus), '?')) . ')
                  ORDER BY id
                  FOR UPDATE'
             );
-            $itemQuery->execute($skus);
+            $itemQuery->execute(array_merge([$organizationId], $skus));
             $items = [];
             foreach ($itemQuery->fetchAll() as $item) {
                 $items[$item['sku']] = $item;
@@ -282,19 +297,19 @@ function handleAdjustmentRoutes(PDO $pdo, string $method, array $uriParts = []):
             }
 
             $email = $auth['email'] ?? 'system';
-            $updateItem = $pdo->prepare('UPDATE inventory_items SET quantity = ?, last_updated = NOW() WHERE id = ?');
+            $updateItem = $pdo->prepare('UPDATE inventory_items SET quantity = ?, last_updated = NOW() WHERE id = ? AND organization_id = ?');
             $insertBatch = $pdo->prepare(
-                'INSERT INTO inventory_batches (id, sku, inventory_item_id, batch_code, initial_quantity, on_hand_quantity, unit_cost)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)'
+                'INSERT INTO inventory_batches (id, organization_id, sku, inventory_item_id, batch_code, initial_quantity, on_hand_quantity, unit_cost)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
             );
-            $decrementBatch = $pdo->prepare('UPDATE inventory_batches SET on_hand_quantity = on_hand_quantity - ? WHERE id = ?');
+            $decrementBatch = $pdo->prepare('UPDATE inventory_batches SET on_hand_quantity = on_hand_quantity - ? WHERE id = ? AND organization_id = ?');
             $movement = $pdo->prepare(
-                'INSERT INTO stock_movements (id, item_id, item_name, change_amount, reason, location_id, user_email)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)'
+                'INSERT INTO stock_movements (id, organization_id, item_id, item_name, change_amount, reason, location_id, user_email)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
             );
             $audit = $pdo->prepare(
-                'INSERT INTO audit_events (id, event_type, entity_type, entity_id, sku, quantity_delta, actor_user_email)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)'
+                'INSERT INTO audit_events (id, organization_id, event_type, entity_type, entity_id, sku, quantity_delta, actor_user_email)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
             );
 
             foreach ($deltas as $change) {
@@ -303,12 +318,13 @@ function handleAdjustmentRoutes(PDO $pdo, string $method, array $uriParts = []):
                 if ($delta === 0.0) continue;
 
                 $newQuantity = (float)$item['quantity'] + $delta;
-                $updateItem->execute([$newQuantity, $item['id']]);
+                $updateItem->execute([$newQuantity, $item['id'], $organizationId]);
 
                 if ($delta > 0) {
                     $cost = (float)($item['unit_cost'] ?? $item['unit_price'] ?? 0);
                     $insertBatch->execute([
                         generateUuid(),
+                        $organizationId,
                         $item['sku'],
                         $item['id'],
                         'ADJ-EDIT-' . $adjustment['adjustment_number'] . '-' . strtoupper(substr(uniqid(), -6)),
@@ -320,15 +336,15 @@ function handleAdjustmentRoutes(PDO $pdo, string $method, array $uriParts = []):
                     $remaining = abs($delta);
                     $batchStmt = $pdo->prepare(
                         'SELECT id, on_hand_quantity FROM inventory_batches
-                         WHERE sku = ? AND on_hand_quantity > 0
+                         WHERE sku = ? AND organization_id = ? AND on_hand_quantity > 0
                          ORDER BY received_date ASC
                          FOR UPDATE'
                     );
-                    $batchStmt->execute([$item['sku']]);
+                    $batchStmt->execute([$item['sku'], $organizationId]);
                     foreach ($batchStmt->fetchAll() as $batch) {
                         if ($remaining <= 0) break;
                         $take = min((float)$batch['on_hand_quantity'], $remaining);
-                        $decrementBatch->execute([$take, $batch['id']]);
+                        $decrementBatch->execute([$take, $batch['id'], $organizationId]);
                         $remaining -= $take;
                     }
                 }
@@ -338,6 +354,7 @@ function handleAdjustmentRoutes(PDO $pdo, string $method, array $uriParts = []):
                     : $locationId;
                 $movement->execute([
                     generateUuid(),
+                    $organizationId,
                     $item['id'],
                     $item['name'],
                     $delta,
@@ -347,6 +364,7 @@ function handleAdjustmentRoutes(PDO $pdo, string $method, array $uriParts = []):
                 ]);
                 $audit->execute([
                     generateUuid(),
+                    $organizationId,
                     'stock_adjustment_edited',
                     'inventory_adjustment',
                     $id,
@@ -359,7 +377,7 @@ function handleAdjustmentRoutes(PDO $pdo, string $method, array $uriParts = []):
             $updateAdjustment = $pdo->prepare(
                 'UPDATE inventory_adjustments
                  SET inventory_item_id = ?, sku = ?, location_id = ?, quantity_delta = ?, reason = ?, notes = ?
-                 WHERE id = ?'
+                 WHERE id = ? AND organization_id = ?'
             );
             $updateAdjustment->execute([
                 $newItem['id'],
@@ -369,11 +387,13 @@ function handleAdjustmentRoutes(PDO $pdo, string $method, array $uriParts = []):
                 $reason,
                 $notes,
                 $id,
+                $organizationId,
             ]);
 
             if (count(array_filter($deltas, static fn(array $change): bool => $change['delta'] !== 0.0)) === 0) {
                 $audit->execute([
                     generateUuid(),
+                    $organizationId,
                     'stock_adjustment_edited',
                     'inventory_adjustment',
                     $id,

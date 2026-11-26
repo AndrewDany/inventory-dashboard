@@ -10,7 +10,6 @@ import {
   isYardItem,
   lineSubtotal,
   pricePerBaseUnit,
-  stockQuantity,
   usePointOfSaleCheckout,
   type CartLine,
 } from '../hooks/usePointOfSale'
@@ -147,23 +146,29 @@ export default function PointOfSale() {
     )
   }, [items, search])
 
-  const stockBySku = useMemo(() => {
-    return (items ?? []).reduce<Record<string, number>>((acc, item) => {
-      acc[item.sku] = (acc[item.sku] ?? 0) + Number(item.quantity ?? 0)
-      return acc
-    }, {})
-  }, [items])
+  function availableStock(item: InventoryItem, sellMode?: CartLine['sellMode']): number {
+    if (isYardItem(item)) {
+      if (sellMode === 'bundle') {
+        return Number(item.bundle_quantity ?? 0)
+      }
+      if (sellMode === 'yard' || sellMode === 'cut') {
+        return Number(item.yard_quantity ?? item.quantity ?? 0)
+      }
+    }
+    return Number(item.quantity ?? 0)
+  }
 
   function addToCart(item: (typeof filteredItems)[number], requestedSellMode?: CartLine['sellMode']) {
-    const available = stockBySku[item.sku] ?? 0
     const existingLine = cart.find((line) => line.item.id === item.id)
     const sellMode = requestedSellMode ?? existingLine?.sellMode ?? defaultSellMode(item)
+    const available = availableStock(item, sellMode)
     const isChangingSellMode = Boolean(existingLine && existingLine.sellMode !== sellMode)
-    const existingStockQty = existingLine && !isChangingSellMode ? stockQuantity(existingLine) : 0
-    const addedStockQty = stockQuantity({ item, quantity: 1, sellMode })
+    const existingStockQty = existingLine && !isChangingSellMode ? existingLine.quantity : 0
+    const addedStockQty = 1
 
     if (existingStockQty + addedStockQty > available) {
-      toast.warning(`Only ${available} ${item.sku} available in stock.`)
+      const unitLabel = sellMode === 'bundle' ? 'bundles' : sellMode === 'cut' ? 'cuts' : sellMode === 'yard' ? 'yards' : 'units'
+      toast.warning(`Only ${available} ${unitLabel} of ${item.sku} available in stock.`)
       return
     }
 
@@ -250,7 +255,9 @@ export default function PointOfSale() {
       return
     }
 
-    const hasOversell = cart.some((line) => (stockBySku[line.item.sku] ?? 0) < stockQuantity(line))
+    const hasOversell = cart.some((line) =>
+      line.quantity > availableStock(line.item, line.sellMode)
+    )
     if (hasOversell) {
       toast.error('One or more items exceed available stock at this location.')
       return
@@ -493,7 +500,9 @@ export default function PointOfSale() {
                         GHC {Number(item.unit_price ?? 0).toFixed(2)}{item.unit_of_measure === 'yard' ? ' / yard' : ''}
                       </span>
                     </button>
-                    {item.unit_of_measure === 'yard' && item.bundle_price != null && (
+                    {item.unit_of_measure === 'yard'
+                      && item.bundle_price != null
+                      && Number(item.yard_quantity ?? item.quantity ?? 0) > 0 && (
                       <button
                         onClick={() => addToCart(item, 'yard')}
                         className="w-full flex justify-between items-center border-t border-gray-100 bg-slate-50 p-3 pl-8 text-left hover:bg-gray-100 dark:border-slate-800 dark:bg-slate-950 dark:hover:bg-slate-800"
@@ -501,7 +510,7 @@ export default function PointOfSale() {
                         <span>
                           <span className="block text-sm font-medium text-slate-800 dark:text-slate-100">Sell {item.name} by yard</span>
                           <span className="text-xs text-gray-500 dark:text-slate-400">
-                            Use bundle item stock · {item.quantity} yd available
+                            {item.yard_quantity ?? item.quantity} yd available
                           </span>
                         </span>
                         <span className="text-sm font-medium text-slate-900 dark:text-slate-100">
@@ -509,7 +518,9 @@ export default function PointOfSale() {
                         </span>
                       </button>
                     )}
-                    {item.unit_of_measure === 'yard' && item.bundle_price != null && (
+                    {item.unit_of_measure === 'yard'
+                      && item.bundle_price != null
+                      && Number(item.bundle_quantity ?? 0) > 0 && (
                       <button
                         onClick={() => addToCart(item, 'bundle')}
                         className="w-full flex justify-between items-center border-t border-gray-100 bg-slate-50 p-3 pl-8 text-left hover:bg-gray-100 dark:border-slate-800 dark:bg-slate-950 dark:hover:bg-slate-800"
@@ -517,7 +528,7 @@ export default function PointOfSale() {
                         <span>
                           <span className="block text-sm font-medium text-slate-800 dark:text-slate-100">{item.name} Bundle</span>
                           <span className="text-xs text-gray-500 dark:text-slate-400">
-                            100 yd · {item.quantity} yd in stock
+                            100 yd · {item.bundle_quantity ?? 0} bundles in stock
                           </span>
                         </span>
                         <span className="text-sm font-medium text-slate-900 dark:text-slate-100">
@@ -705,7 +716,9 @@ export default function PointOfSale() {
                                 {isYardCutItem(line.item) && (
                                   <SelectItem value="cut">{line.item.cut_size_mm} mm cut</SelectItem>
                                 )}
-                                {line.item.unit_of_measure === 'yard' && line.item.bundle_price != null && (
+                                {line.item.unit_of_measure === 'yard'
+                                  && line.item.bundle_price != null
+                                  && Number(line.item.bundle_quantity ?? 0) > 0 && (
                                   <SelectItem value="bundle">Bundle (100 yd)</SelectItem>
                                 )}
                               </SelectContent>

@@ -11,6 +11,7 @@ require_once __DIR__ . '/../config/notify.php';
 
 function applyReturnStockChange(
     PDO $pdo,
+    string $organizationId,
     array $item,
     float $delta,
     string $returnNumber,
@@ -21,8 +22,8 @@ function applyReturnStockChange(
 ): void {
     if (abs($delta) <= 0.000001) return;
 
-    $itemStmt = $pdo->prepare('SELECT id, sku, name, quantity, unit_price, unit_cost FROM inventory_items WHERE id = ? FOR UPDATE');
-    $itemStmt->execute([$item['id']]);
+    $itemStmt = $pdo->prepare('SELECT id, sku, name, quantity, unit_price, unit_cost FROM inventory_items WHERE id = ? AND organization_id = ? FOR UPDATE');
+    $itemStmt->execute([$item['id'], $organizationId]);
     $lockedItem = $itemStmt->fetch();
     if (!$lockedItem) {
         throw new RuntimeException('Inventory item no longer exists');
@@ -37,11 +38,11 @@ function applyReturnStockChange(
         $batchesStmt = $pdo->prepare('
             SELECT id, on_hand_quantity
             FROM inventory_batches
-            WHERE sku = ? AND on_hand_quantity > 0
+            WHERE sku = ? AND organization_id = ? AND on_hand_quantity > 0
             ORDER BY received_date ASC, id ASC
             FOR UPDATE
         ');
-        $batchesStmt->execute([$lockedItem['sku']]);
+        $batchesStmt->execute([$lockedItem['sku'], $organizationId]);
         $batches = $batchesStmt->fetchAll();
         $availableInBatches = array_sum(array_map(
             static fn(array $batch): float => (float)$batch['on_hand_quantity'],
@@ -56,10 +57,11 @@ function applyReturnStockChange(
                     ? $unitCost
                     : (float)($lockedItem['unit_cost'] ?? $lockedItem['unit_price'] ?? 0);
                 $pdo->prepare('
-                    INSERT INTO inventory_batches (id, sku, inventory_item_id, batch_code, initial_quantity, on_hand_quantity, unit_cost)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO inventory_batches (id, organization_id, sku, inventory_item_id, batch_code, initial_quantity, on_hand_quantity, unit_cost)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ')->execute([
                     $reconciliationBatchId,
+                    $organizationId,
                     $lockedItem['sku'],
                     $lockedItem['id'],
                     'RECON-' . strtoupper(substr(str_replace('-', '', $reconciliationBatchId), 0, 12)),
@@ -83,17 +85,18 @@ function applyReturnStockChange(
         foreach ($batches as $batch) {
             if ($remaining <= 0.000001) break;
             $take = min((float)$batch['on_hand_quantity'], $remaining);
-            $pdo->prepare('UPDATE inventory_batches SET on_hand_quantity = on_hand_quantity - ? WHERE id = ?')
-                ->execute([$take, $batch['id']]);
+            $pdo->prepare('UPDATE inventory_batches SET on_hand_quantity = on_hand_quantity - ? WHERE id = ? AND organization_id = ?')
+                ->execute([$take, $batch['id'], $organizationId]);
             $remaining -= $take;
         }
     } else {
         $batchStmt = $pdo->prepare('
-            INSERT INTO inventory_batches (id, sku, inventory_item_id, batch_code, initial_quantity, on_hand_quantity, unit_cost)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO inventory_batches (id, organization_id, sku, inventory_item_id, batch_code, initial_quantity, on_hand_quantity, unit_cost)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ');
         $batchStmt->execute([
             generateUuid(),
+            $organizationId,
             $lockedItem['sku'],
             $lockedItem['id'],
             'RET-' . strtoupper(bin2hex(random_bytes(4))),
@@ -103,13 +106,14 @@ function applyReturnStockChange(
         ]);
     }
 
-    $pdo->prepare('UPDATE inventory_items SET quantity = quantity + ?, last_updated = NOW() WHERE id = ?')
-        ->execute([$delta, $lockedItem['id']]);
+    $pdo->prepare('UPDATE inventory_items SET quantity = quantity + ?, last_updated = NOW() WHERE id = ? AND organization_id = ?')
+        ->execute([$delta, $lockedItem['id'], $organizationId]);
     $pdo->prepare('
-        INSERT INTO stock_movements (id, item_id, item_name, change_amount, reason, location_id, user_email)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO stock_movements (id, organization_id, item_id, item_name, change_amount, reason, location_id, user_email)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     ')->execute([
         generateUuid(),
+        $organizationId,
         $lockedItem['id'],
         $lockedItem['name'],
         $delta,
@@ -121,7 +125,8 @@ function applyReturnStockChange(
 
 function handleReturnRoutes(PDO $pdo, string $method, array $uriParts): void
 {
-    $auth = requireAuth();
+    $auth = requireAuth($pdo);
+    $organizationId = $auth['organization_id'];
     $id = $uriParts[1] ?? null;
     $subAction = $uriParts[2] ?? null;
 
@@ -129,8 +134,8 @@ function handleReturnRoutes(PDO $pdo, string $method, array $uriParts): void
     if ($id && $subAction === 'process' && $method === 'POST') {
         if ($auth['role'] === 'demo') jsonError('Demo account cannot process returns', 403);
 
-        $stmt = $pdo->prepare('SELECT * FROM returns WHERE id = ?');
-        $stmt->execute([$id]);
+        $stmt = $pdo->prepare('SELECT * FROM returns WHERE id = ? AND organization_id = ?');
+        $stmt->execute([$id, $organizationId]);
         $ret = $stmt->fetch();
         if (!$ret) jsonError('Return record not found', 404);
         if ($ret['status'] !== 'pending') jsonError('Return is already resolved or cancelled', 400);
@@ -144,16 +149,16 @@ function handleReturnRoutes(PDO $pdo, string $method, array $uriParts): void
             $returnUnitCost = (float)($ret['unit_cost'] ?? 0);
 
             // Find matching item
-            $findItem = $pdo->prepare('SELECT id, name, quantity, unit_price FROM inventory_items WHERE sku = ? LIMIT 1');
-            $findItem->execute([$sku]);
+            $findItem = $pdo->prepare('SELECT id, name, quantity, unit_price FROM inventory_items WHERE sku = ? AND organization_id = ? LIMIT 1');
+            $findItem->execute([$sku, $organizationId]);
             $item = $findItem->fetch();
             $replacementSku = $resolution === 'replace'
                 ? (trim((string)($ret['replacement_sku'] ?? '')) ?: $sku)
                 : $sku;
             $replacementItem = $item;
             if ($resolution === 'replace' && $replacementSku !== $sku) {
-                $findReplacement = $pdo->prepare('SELECT id, name, quantity, unit_price FROM inventory_items WHERE sku = ? LIMIT 1');
-                $findReplacement->execute([$replacementSku]);
+                $findReplacement = $pdo->prepare('SELECT id, name, quantity, unit_price FROM inventory_items WHERE sku = ? AND organization_id = ? LIMIT 1');
+                $findReplacement->execute([$replacementSku, $organizationId]);
                 $replacementItem = $findReplacement->fetch();
                 if (!$item || !$replacementItem) {
                     throw new RuntimeException('Returned and replacement items must both exist in inventory');
@@ -172,6 +177,7 @@ function handleReturnRoutes(PDO $pdo, string $method, array $uriParts): void
                     if ($item) {
                         applyReturnStockChange(
                             $pdo,
+                            $organizationId,
                             $item,
                             $qty,
                             $ret['return_number'],
@@ -180,6 +186,8 @@ function handleReturnRoutes(PDO $pdo, string $method, array $uriParts): void
                             $returnUnitCost,
                             'Return Restocked'
                         );
+                    } else {
+                        throw new RuntimeException('Returned item no longer exists in inventory');
                     }
                     break;
 
@@ -190,6 +198,7 @@ function handleReturnRoutes(PDO $pdo, string $method, array $uriParts): void
                         if ($item) {
                             applyReturnStockChange(
                                 $pdo,
+                                $organizationId,
                                 $item,
                                 -$qty,
                                 $ret['return_number'],
@@ -198,17 +207,20 @@ function handleReturnRoutes(PDO $pdo, string $method, array $uriParts): void
                                 $returnUnitCost,
                                 "Return Written Off ({$resolution})"
                             );
+                        } else {
+                            throw new RuntimeException('Returned item no longer exists in inventory');
                         }
                     }
                     break;
 
                 case 'replace':
                     if ($replacementSku === $sku) {
-                        $mov = $pdo->prepare('INSERT INTO stock_movements (id, item_id, item_name, change_amount, reason, location_id, user_email) VALUES (?, ?, ?, ?, ?, ?, ?)');
-                        $mov->execute([generateUuid(), $item['id'] ?? null, $item['name'] ?? $sku, 0, "Item Replaced (Net-zero stock): {$ret['return_number']}", $locationId, $auth['email'] ?? 'system']);
-                    } else {
+                        if (!$item) {
+                            throw new RuntimeException('Returned item no longer exists in inventory');
+                        }
                         applyReturnStockChange(
                             $pdo,
+                            $organizationId,
                             $item,
                             $qty,
                             $ret['return_number'],
@@ -219,6 +231,30 @@ function handleReturnRoutes(PDO $pdo, string $method, array $uriParts): void
                         );
                         applyReturnStockChange(
                             $pdo,
+                            $organizationId,
+                            $item,
+                            -$qty,
+                            $ret['return_number'],
+                            $locationId,
+                            $auth['email'] ?? 'system',
+                            $returnUnitCost,
+                            'Replacement item shipped'
+                        );
+                    } else {
+                        applyReturnStockChange(
+                            $pdo,
+                            $organizationId,
+                            $item,
+                            $qty,
+                            $ret['return_number'],
+                            $locationId,
+                            $auth['email'] ?? 'system',
+                            $returnUnitCost,
+                            'Replacement return restocked'
+                        );
+                        applyReturnStockChange(
+                            $pdo,
+                            $organizationId,
                             $replacementItem,
                             -$qty,
                             $ret['return_number'],
@@ -232,13 +268,14 @@ function handleReturnRoutes(PDO $pdo, string $method, array $uriParts): void
             }
 
             // Mark Return as completed
-            $upRet = $pdo->prepare('UPDATE returns SET status = "completed", resolved_at = NOW() WHERE id = ?');
-            $upRet->execute([$id]);
+            $upRet = $pdo->prepare('UPDATE returns SET status = "completed", resolved_at = NOW() WHERE id = ? AND organization_id = ?');
+            $upRet->execute([$id, $organizationId]);
 
             // Log audit event
-            $audit = $pdo->prepare('INSERT INTO audit_events (id, event_type, entity_type, entity_id, sku, quantity_delta, unit_cost, actor_user_email) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+            $audit = $pdo->prepare('INSERT INTO audit_events (id, organization_id, event_type, entity_type, entity_id, sku, quantity_delta, unit_cost, actor_user_email) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
             $audit->execute([
                 generateUuid(),
+                $organizationId,
                 'return_processed',
                 'return',
                 $id,
@@ -255,6 +292,7 @@ function handleReturnRoutes(PDO $pdo, string $method, array $uriParts): void
                 : '';
             createNotification(
                 $pdo,
+                $auth['organization_id'],
                 "Return processed: {$ret['return_number']}",
                 "{$qty} x {$sku} - resolution: {$resolution}.{$refundNote} Processed by " . ($auth['email'] ?? 'system') . '.',
                 $resolution === 'refund' ? 'warning' : 'info',
@@ -271,8 +309,8 @@ function handleReturnRoutes(PDO $pdo, string $method, array $uriParts): void
     // Cancel Return: POST /api/returns/{id}/cancel
     if ($id && $subAction === 'cancel' && $method === 'POST') {
         if ($auth['role'] === 'demo') jsonError('Demo account cannot cancel returns', 403);
-        $stmt = $pdo->prepare('UPDATE returns SET status = "cancelled", resolved_at = NOW() WHERE id = ? AND status = "pending"');
-        $stmt->execute([$id]);
+        $stmt = $pdo->prepare('UPDATE returns SET status = "cancelled", resolved_at = NOW() WHERE id = ? AND organization_id = ? AND status = "pending"');
+        $stmt->execute([$id, $organizationId]);
         jsonSuccess(null, 200, 'Return cancelled');
     }
 
@@ -310,11 +348,20 @@ function handleReturnRoutes(PDO $pdo, string $method, array $uriParts): void
         if ($resolution === 'refund' && (float)($input['refund_amount'] ?? 0) <= 0) {
             jsonError('Refund amount must be greater than zero', 400);
         }
+        requireOrganizationLocation($pdo, $locationId, $organizationId);
         if ($returnType === 'customer_return' && trim((string)($input['customer_name'] ?? '')) === '') {
             jsonError('Customer name is required for customer returns', 400);
         }
         if ($returnType === 'supplier_return' && empty($input['supplier_id'])) {
             jsonError('Supplier is required for supplier returns', 400);
+        }
+        $supplierId = $input['supplier_id'] ?? null;
+        if ($supplierId !== null && $supplierId !== '') {
+            $supplierStmt = $pdo->prepare('SELECT id FROM suppliers WHERE id = ? AND organization_id = ?');
+            $supplierStmt->execute([$supplierId, $organizationId]);
+            if (!$supplierStmt->fetchColumn()) jsonError('Supplier not found in this organization', 400);
+        } else {
+            $supplierId = null;
         }
         $replacementSku = $resolution === 'replace'
             ? trim((string)($input['replacement_sku'] ?? $sku))
@@ -325,16 +372,16 @@ function handleReturnRoutes(PDO $pdo, string $method, array $uriParts): void
 
         $pdo->beginTransaction();
         try {
-            $returnStmt = $pdo->prepare('SELECT * FROM returns WHERE id = ? FOR UPDATE');
-            $returnStmt->execute([$id]);
+            $returnStmt = $pdo->prepare('SELECT * FROM returns WHERE id = ? AND organization_id = ? FOR UPDATE');
+            $returnStmt->execute([$id, $organizationId]);
             $currentReturn = $returnStmt->fetch();
             if (!$currentReturn) {
                 $pdo->rollBack();
                 jsonError('Return record not found', 404);
             }
 
-            $itemStmt = $pdo->prepare('SELECT id, sku, name, quantity, unit_price FROM inventory_items WHERE sku = ? LIMIT 1');
-            $itemStmt->execute([$sku]);
+            $itemStmt = $pdo->prepare('SELECT id, sku, name, quantity, unit_price FROM inventory_items WHERE sku = ? AND organization_id = ? LIMIT 1');
+            $itemStmt->execute([$sku, $organizationId]);
             $newItem = $itemStmt->fetch();
             if (!$newItem) {
                 $pdo->rollBack();
@@ -342,8 +389,8 @@ function handleReturnRoutes(PDO $pdo, string $method, array $uriParts): void
             }
             $newReplacementItem = $newItem;
             if ($replacementSku !== null && $replacementSku !== $sku) {
-                $replacementItemStmt = $pdo->prepare('SELECT id FROM inventory_items WHERE sku = ? LIMIT 1');
-                $replacementItemStmt->execute([$replacementSku]);
+                $replacementItemStmt = $pdo->prepare('SELECT id FROM inventory_items WHERE sku = ? AND organization_id = ? LIMIT 1');
+                $replacementItemStmt->execute([$replacementSku, $organizationId]);
                 $newReplacementItem = $replacementItemStmt->fetch();
                 if (!$newReplacementItem) {
                     $pdo->rollBack();
@@ -401,14 +448,15 @@ function handleReturnRoutes(PDO $pdo, string $method, array $uriParts): void
                     $delta = $stockChange['delta'];
                     if (abs($delta) <= 0.000001) continue;
 
-                    $deltaItemStmt = $pdo->prepare('SELECT id, name, quantity, unit_price FROM inventory_items WHERE sku = ? LIMIT 1');
-                    $deltaItemStmt->execute([$deltaSku]);
+                    $deltaItemStmt = $pdo->prepare('SELECT id, name, quantity, unit_price FROM inventory_items WHERE sku = ? AND organization_id = ? LIMIT 1');
+                    $deltaItemStmt->execute([$deltaSku, $organizationId]);
                     $deltaItem = $deltaItemStmt->fetch();
                     if (!$deltaItem) {
                         throw new RuntimeException("Inventory item {$deltaSku} no longer exists; the completed return cannot be corrected safely");
                     }
                     applyReturnStockChange(
                         $pdo,
+                        $organizationId,
                         $deltaItem,
                         $delta,
                         $currentReturn['return_number'],
@@ -418,10 +466,11 @@ function handleReturnRoutes(PDO $pdo, string $method, array $uriParts): void
                         'Return correction'
                     );
                     $pdo->prepare('
-                        INSERT INTO audit_events (id, event_type, entity_type, entity_id, sku, quantity_delta, unit_cost, actor_user_email)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        INSERT INTO audit_events (id, organization_id, event_type, entity_type, entity_id, sku, quantity_delta, unit_cost, actor_user_email)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ')->execute([
                         generateUuid(),
+                        $organizationId,
                         'return_corrected',
                         'return',
                         $id,
@@ -438,7 +487,7 @@ function handleReturnRoutes(PDO $pdo, string $method, array $uriParts): void
                     return_type = ?, inventory_item_id = ?, sku = ?, replacement_sku = ?, location_id = ?, quantity = ?,
                     unit_cost = ?, refund_amount = ?, refund_amount_estimated = ?, reason = ?,
                     resolution = ?, supplier_id = ?, customer_name = ?, notes = ?
-                WHERE id = ?
+                WHERE id = ? AND organization_id = ?
             ');
             $updateStmt->execute([
                 $returnType,
@@ -452,15 +501,16 @@ function handleReturnRoutes(PDO $pdo, string $method, array $uriParts): void
                 (int)($input['refund_amount_estimated'] ?? $currentReturn['refund_amount_estimated']),
                 $reason,
                 $resolution,
-                !empty($input['supplier_id']) ? $input['supplier_id'] : null,
+                $supplierId,
                 !empty($input['customer_name']) ? trim((string)$input['customer_name']) : null,
                 !empty($input['notes']) ? trim((string)$input['notes']) : null,
                 $id,
+                $organizationId,
             ]);
 
             $pdo->commit();
-            $fetch = $pdo->prepare('SELECT * FROM returns WHERE id = ?');
-            $fetch->execute([$id]);
+            $fetch = $pdo->prepare('SELECT * FROM returns WHERE id = ? AND organization_id = ?');
+            $fetch->execute([$id, $organizationId]);
             jsonSuccess($fetch->fetch(), 200, 'Return updated successfully');
         } catch (Throwable $e) {
             if ($pdo->inTransaction()) $pdo->rollBack();
@@ -470,14 +520,16 @@ function handleReturnRoutes(PDO $pdo, string $method, array $uriParts): void
 
     // List Returns: GET /api/returns
     if ($method === 'GET') {
-        $stmt = $pdo->query('
+        $stmt = $pdo->prepare('
             SELECT r.*, l.name as location_name, s.name as supplier_name, i.name as item_name
             FROM returns r
-            LEFT JOIN locations l ON l.id = r.location_id
-            LEFT JOIN suppliers s ON s.id = r.supplier_id
-            LEFT JOIN inventory_items i ON i.sku = r.sku
+            LEFT JOIN locations l ON l.id = r.location_id AND l.organization_id = r.organization_id
+            LEFT JOIN suppliers s ON s.id = r.supplier_id AND s.organization_id = r.organization_id
+            LEFT JOIN inventory_items i ON i.sku = r.sku AND i.organization_id = r.organization_id
+            WHERE r.organization_id = ?
             ORDER BY r.created_at DESC
         ');
+        $stmt->execute([$organizationId]);
         jsonSuccess($stmt->fetchAll());
     }
 
@@ -504,19 +556,54 @@ function handleReturnRoutes(PDO $pdo, string $method, array $uriParts): void
         if (empty($sku) || empty($locationId) || $quantity <= 0) {
             jsonError('SKU, location, and valid quantity are required', 400);
         }
+        if (
+            !in_array($returnType, ['customer_return', 'damaged_stock', 'supplier_return'], true)
+            || !in_array($reason, ['damaged', 'defective', 'wrong_item', 'expired', 'other'], true)
+            || !in_array($resolution, ['replace', 'refund', 'restock', 'write_off', 'supplier_credit'], true)
+        ) {
+            jsonError('Invalid return type, reason, or resolution', 400);
+        }
+        $allowedResolutions = [
+            'customer_return' => ['replace', 'refund', 'restock'],
+            'damaged_stock' => ['write_off'],
+            'supplier_return' => ['supplier_credit'],
+        ];
+        if (!in_array($resolution, $allowedResolutions[$returnType], true)) {
+            jsonError('The selected resolution is not valid for this return type', 400);
+        }
+        if ($resolution === 'refund' && $refundAmount <= 0) {
+            jsonError('Refund amount must be greater than zero', 400);
+        }
+        requireOrganizationLocation($pdo, $locationId, $organizationId);
+        if ($returnType === 'customer_return' && trim((string)$customerName) === '') {
+            jsonError('Customer name is required for customer returns', 400);
+        }
+        if ($returnType === 'supplier_return' && empty($supplierId)) {
+            jsonError('Supplier is required for supplier returns', 400);
+        }
+        if ($supplierId !== null && $supplierId !== '') {
+            $supplierStmt = $pdo->prepare('SELECT id FROM suppliers WHERE id = ? AND organization_id = ?');
+            $supplierStmt->execute([$supplierId, $organizationId]);
+            if (!$supplierStmt->fetchColumn()) jsonError('Supplier not found in this organization', 400);
+        } else {
+            $supplierId = null;
+        }
 
         // Find item
-        $findItem = $pdo->prepare('SELECT id, unit_price FROM inventory_items WHERE sku = ? LIMIT 1');
-        $findItem->execute([$sku]);
+        $findItem = $pdo->prepare('SELECT id, unit_price FROM inventory_items WHERE sku = ? AND organization_id = ? LIMIT 1');
+        $findItem->execute([$sku, $organizationId]);
         $item = $findItem->fetch();
         $invItemId = $item['id'] ?? null;
+        if (!$item) {
+            jsonError('Select an existing inventory item before saving this return', 400);
+        }
         if ($resolution === 'replace') {
             if (!$item || $replacementSku === '') {
                 jsonError('Select both the returned item and replacement item from inventory', 400);
             }
             if ($replacementSku !== $sku) {
-                $findReplacement = $pdo->prepare('SELECT id FROM inventory_items WHERE sku = ? LIMIT 1');
-                $findReplacement->execute([$replacementSku]);
+                $findReplacement = $pdo->prepare('SELECT id FROM inventory_items WHERE sku = ? AND organization_id = ? LIMIT 1');
+                $findReplacement->execute([$replacementSku, $organizationId]);
                 if (!$findReplacement->fetch()) {
                     jsonError('Select an existing replacement item', 400);
                 }
@@ -529,12 +616,13 @@ function handleReturnRoutes(PDO $pdo, string $method, array $uriParts): void
 
         $id = generateUuid();
         $stmt = $pdo->prepare('
-            INSERT INTO returns (id, return_number, return_type, inventory_item_id, sku, replacement_sku, location_id, quantity, unit_cost, refund_amount, refund_amount_estimated, reason, resolution, status, supplier_id, customer_name, notes, created_by)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "pending", ?, ?, ?, ?)
+            INSERT INTO returns (id, organization_id, return_number, return_type, inventory_item_id, sku, replacement_sku, location_id, quantity, unit_cost, refund_amount, refund_amount_estimated, reason, resolution, status, supplier_id, customer_name, notes, created_by)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "pending", ?, ?, ?, ?)
         ');
 
         $stmt->execute([
             $id,
+            $organizationId,
             $returnNumber,
             $returnType,
             $invItemId,
@@ -553,8 +641,8 @@ function handleReturnRoutes(PDO $pdo, string $method, array $uriParts): void
             $auth['email'] ?? 'system'
         ]);
 
-        $fetch = $pdo->prepare('SELECT * FROM returns WHERE id = ?');
-        $fetch->execute([$id]);
+        $fetch = $pdo->prepare('SELECT * FROM returns WHERE id = ? AND organization_id = ?');
+        $fetch->execute([$id, $organizationId]);
         jsonSuccess($fetch->fetch(), 201, 'Return recorded');
     }
 

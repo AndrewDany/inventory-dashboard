@@ -18,6 +18,8 @@ export interface InventoryItem {
   bundle_yards: number | null
   bundle_price: number | null
   bundle_cost: number | null
+  bundle_quantity: number
+  yard_quantity: number
   cut_size_mm: number | null
   quantity: number
   reorder_level: number
