@@ -128,21 +128,26 @@ export default function AdminCustomers() {
         </div>
       </div>
 
-      <form onSubmit={handleAddCustomer} className="grid gap-3 rounded-xl border bg-white p-4 sm:grid-cols-4 sm:items-end">
-        <div>
+      <form onSubmit={handleAddCustomer} className="grid gap-3 rounded-xl border bg-white p-4 sm:grid-cols-4 sm:items-start">
+        <div className="flex flex-col gap-1">
           <Label htmlFor="new-customer-name">Customer name</Label>
           <Input id="new-customer-name" value={name} onChange={(event) => setName(event.target.value)} required />
+          <p className="text-xs text-transparent select-none">placeholder</p>
         </div>
-        <div>
+        <div className="flex flex-col gap-1">
           <Label htmlFor="new-customer-phone">Phone</Label>
           <Input id="new-customer-phone" value={phone} onChange={(event) => setPhone(event.target.value.replace(/\D/g, '').slice(0, 10))} placeholder="0241234567" required />
-          <p className="mt-1 text-xs text-slate-500">Enter 10 digits, including the leading 0.</p>
+          <p className="mt-0.5 text-xs text-slate-500">Enter 10 digits, including the leading 0.</p>
         </div>
-        <div>
+        <div className="flex flex-col gap-1">
           <Label htmlFor="new-customer-email">Email (optional)</Label>
           <Input id="new-customer-email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} />
+          <p className="text-xs text-transparent select-none">placeholder</p>
         </div>
-        <Button type="submit" disabled={createCustomer.isPending}>{createCustomer.isPending ? 'Adding...' : 'Add Customer'}</Button>
+        <div className="flex flex-col gap-1">
+          <p className="text-xs text-transparent select-none">placeholder</p>
+          <Button type="submit" disabled={createCustomer.isPending}>{createCustomer.isPending ? 'Adding...' : 'Add Customer'}</Button>
+        </div>
       </form>
 
       <div className="overflow-x-auto rounded-xl border bg-white">

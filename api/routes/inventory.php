@@ -35,12 +35,11 @@ function handleInventoryRoutes(PDO $pdo, string $method, array $uriParts): void
     }
 
     if ($id && ($uriParts[2] ?? null) === 'image' && in_array($method, ['POST', 'DELETE'], true)) {
-        $auth = requireAuth($pdo);
-        $organizationId = $auth['organization_id'];
+        $auth = requireAuth();
         if ($auth['role'] === 'demo') jsonError('Demo account cannot modify inventory', 403);
 
-        $itemStmt = $pdo->prepare('SELECT id, image_url FROM inventory_items WHERE id = ? AND organization_id = ? LIMIT 1');
-        $itemStmt->execute([$id, $organizationId]);
+        $itemStmt = $pdo->prepare('SELECT id, image_url FROM inventory_items WHERE id = ? LIMIT 1');
+        $itemStmt->execute([$id]);
         $item = $itemStmt->fetch();
         if (!$item) jsonError('Item not found', 404);
 
@@ -54,7 +53,7 @@ function handleInventoryRoutes(PDO $pdo, string $method, array $uriParts): void
         };
 
         if ($method === 'DELETE') {
-            $pdo->prepare('UPDATE inventory_items SET image_url = NULL, last_updated = NOW() WHERE id = ? AND organization_id = ?')->execute([$id, $organizationId]);
+            $pdo->prepare('UPDATE inventory_items SET image_url = NULL, last_updated = NOW() WHERE id = ?')->execute([$id]);
             $removePreviousImage($item['image_url'] ?? null);
             jsonSuccess(['image_url' => null], 200, 'Product image removed');
         }
@@ -94,7 +93,7 @@ function handleInventoryRoutes(PDO $pdo, string $method, array $uriParts): void
 
         $imageUrl = '/api/inventory/images/' . $filename;
         try {
-            $pdo->prepare('UPDATE inventory_items SET image_url = ?, last_updated = NOW() WHERE id = ? AND organization_id = ?')->execute([$imageUrl, $id, $organizationId]);
+            $pdo->prepare('UPDATE inventory_items SET image_url = ?, last_updated = NOW() WHERE id = ?')->execute([$imageUrl, $id]);
         } catch (Throwable $error) {
             unlink($destination);
             throw $error;
@@ -104,76 +103,7 @@ function handleInventoryRoutes(PDO $pdo, string $method, array $uriParts): void
         jsonSuccess(['image_url' => $imageUrl], 200, 'Product image uploaded');
     }
 
-    $auth = requireAuth($pdo);
-    $organizationId = $auth['organization_id'];
-
-    // Repair legacy cPanel databases before any inventory query executes.
-    // This makes the dashboard resilient to databases that skipped the SaaS
-    // tenant-isolation migration.
-    $inventoryOrgColumn = $pdo->prepare("
-        SELECT COUNT(*)
-        FROM information_schema.COLUMNS
-        WHERE TABLE_SCHEMA = DATABASE()
-          AND TABLE_NAME = 'inventory_items'
-          AND COLUMN_NAME = 'organization_id'
-    ");
-    $inventoryOrgColumn->execute();
-    if ((int)$inventoryOrgColumn->fetchColumn() === 0) {
-        $pdo->exec("
-            ALTER TABLE `inventory_items`
-            ADD COLUMN `organization_id` VARCHAR(36) NULL
-        ");
-    }
-
-    $backfill = $pdo->prepare("
-        UPDATE `inventory_items`
-        SET `organization_id` = ?
-        WHERE `organization_id` IS NULL
-    ");
-    $backfill->execute([$organizationId]);
-
-    // Older single-client databases may have the tenant column but not the
-    // organizations table. Detect that schema explicitly before querying it.
-    $organizationsTableStmt = $pdo->prepare("
-        SELECT COUNT(*)
-        FROM information_schema.TABLES
-        WHERE TABLE_SCHEMA = DATABASE()
-          AND TABLE_NAME = 'organizations'
-    ");
-    $organizationsTableStmt->execute();
-    $hasOrganizationsTable = (int)$organizationsTableStmt->fetchColumn() > 0;
-
-    if (!$hasOrganizationsTable) {
-        $legacyInventoryStmt = $pdo->prepare("
-            UPDATE `inventory_items`
-            SET `organization_id` = ?
-            WHERE `organization_id` = 'org-default-0001'
-              AND ? <> 'org-default-0001'
-        ");
-        $legacyInventoryStmt->execute([$organizationId, $organizationId]);
-    } else {
-        // Reassign bootstrap inventory only to Sam-Dam, not a SaaS/demo org.
-        $organizationCountStmt = $pdo->prepare("
-            SELECT COUNT(*)
-            FROM `organizations`
-            WHERE `status` = 'active'
-              AND `id` <> 'org-default-0001'
-              AND (
-                LOWER(`name`) LIKE '%sam%dam%'
-                OR LOWER(`slug`) LIKE '%sam%dam%'
-              )
-        ");
-        $organizationCountStmt->execute();
-        if ((int)$organizationCountStmt->fetchColumn() === 1) {
-            $legacyInventoryStmt = $pdo->prepare("
-                UPDATE `inventory_items`
-                SET `organization_id` = ?
-                WHERE `organization_id` = 'org-default-0001'
-                  AND ? <> 'org-default-0001'
-            ");
-            $legacyInventoryStmt->execute([$organizationId, $organizationId]);
-        }
-    }
+    $auth = requireAuth();
 
     // Bulk Import endpoint: POST /api/inventory/bulk
     if ($id === 'bulk' && $method === 'POST') {
@@ -185,19 +115,12 @@ function handleInventoryRoutes(PDO $pdo, string $method, array $uriParts): void
             jsonError('No items provided for import', 400);
         }
 
-        foreach ($items as $item) {
-            $locationId = trim((string)($item['location_id'] ?? ''));
-            if ($locationId !== '') {
-                requireOrganizationLocation($pdo, $locationId, $organizationId);
-            }
-        }
-
         $insertedCount = 0;
         $pdo->beginTransaction();
         try {
             $stmt = $pdo->prepare('
-                INSERT INTO inventory_items (id, organization_id, name, sku, category, type, brand, color, size, unit_type, unit_of_measure, units_per_box, quantity, reorder_level, unit_price, unit_cost, supplier, location_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO inventory_items (id, name, sku, category, type, brand, color, size, unit_type, unit_of_measure, units_per_box, quantity, reorder_level, unit_price, unit_cost, supplier, location_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON DUPLICATE KEY UPDATE
                     name = VALUES(name),
                     category = VALUES(category),
@@ -222,8 +145,8 @@ function handleInventoryRoutes(PDO $pdo, string $method, array $uriParts): void
                 // Look up any existing row for this SKU BEFORE the upsert, so we
                 // know the real previous quantity and item id -- needed to log
                 // an accurate stock movement either way (new item or updated).
-                $existingStmt = $pdo->prepare('SELECT id, quantity FROM inventory_items WHERE sku = ? AND organization_id = ? LIMIT 1');
-                $existingStmt->execute([$sku, $organizationId]);
+                $existingStmt = $pdo->prepare('SELECT id, quantity FROM inventory_items WHERE sku = ? LIMIT 1');
+                $existingStmt->execute([$sku]);
                 $existing = $existingStmt->fetch();
 
                 $itemId = $existing['id'] ?? generateUuid();
@@ -240,7 +163,6 @@ function handleInventoryRoutes(PDO $pdo, string $method, array $uriParts): void
 
                 $stmt->execute([
                     $itemId,
-                    $organizationId,
                     $itemName,
                     $sku,
                     $item['category'] ?? null,
@@ -265,10 +187,9 @@ function handleInventoryRoutes(PDO $pdo, string $method, array $uriParts): void
 
                 // Batch: only a genuine new row (with stock) gets an initial batch.
                 if ($isNewRow && $quantity > 0) {
-                    $batchStmt = $pdo->prepare('INSERT INTO inventory_batches (id, organization_id, sku, inventory_item_id, batch_code, initial_quantity, on_hand_quantity, unit_cost) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+                    $batchStmt = $pdo->prepare('INSERT INTO inventory_batches (id, sku, inventory_item_id, batch_code, initial_quantity, on_hand_quantity, unit_cost) VALUES (?, ?, ?, ?, ?, ?, ?)');
                     $batchStmt->execute([
                         generateUuid(),
-                        $organizationId,
                         $sku,
                         $itemId,
                         'BULK-' . strtoupper(substr(uniqid(), -6)),
@@ -282,10 +203,9 @@ function handleInventoryRoutes(PDO $pdo, string $method, array $uriParts): void
                 // changed -- previously never logged at all for bulk import,
                 // so a whole CSV of new stock was invisible on this page.
                 if ($delta !== 0) {
-                    $movStmt = $pdo->prepare('INSERT INTO stock_movements (id, organization_id, item_id, item_name, change_amount, reason, location_id, user_email) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+                    $movStmt = $pdo->prepare('INSERT INTO stock_movements (id, item_id, item_name, change_amount, reason, location_id, user_email) VALUES (?, ?, ?, ?, ?, ?, ?)');
                     $movStmt->execute([
                         generateUuid(),
-                        $organizationId,
                         $itemId,
                         $itemName,
                         $delta,
@@ -296,10 +216,9 @@ function handleInventoryRoutes(PDO $pdo, string $method, array $uriParts): void
                 }
 
                 // Audit Trail: previously never logged at all for bulk import.
-                $auditStmt = $pdo->prepare('INSERT INTO audit_events (id, organization_id, event_type, entity_type, entity_id, sku, quantity_delta, unit_cost, actor_user_email) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+                $auditStmt = $pdo->prepare('INSERT INTO audit_events (id, event_type, entity_type, entity_id, sku, quantity_delta, unit_cost, actor_user_email) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
                 $auditStmt->execute([
                     generateUuid(),
-                    $organizationId,
                     $isNewRow ? 'bulk_import_created' : 'bulk_import_updated',
                     'inventory_item',
                     $itemId,
@@ -311,10 +230,9 @@ function handleInventoryRoutes(PDO $pdo, string $method, array $uriParts): void
 
                 // Activity Log: nothing anywhere previously called this at all,
                 // for any action in the app -- this is the first real write to it.
-                $actStmt = $pdo->prepare('INSERT INTO activity_logs (id, organization_id, user_id, user_email, action, item_name, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+                $actStmt = $pdo->prepare('INSERT INTO activity_logs (id, user_id, user_email, action, item_name, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
                 $actStmt->execute([
                     generateUuid(),
-                    $organizationId,
                     $auth['sub'] ?? null,
                     $auth['email'] ?? 'system',
                     $isNewRow ? 'created' : 'updated',
@@ -337,8 +255,8 @@ function handleInventoryRoutes(PDO $pdo, string $method, array $uriParts): void
     if ($id) {
         switch ($method) {
             case 'GET':
-                $stmt = $pdo->prepare('SELECT * FROM inventory_items WHERE id = ? AND organization_id = ? LIMIT 1');
-                $stmt->execute([$id, $organizationId]);
+                $stmt = $pdo->prepare('SELECT * FROM inventory_items WHERE id = ? LIMIT 1');
+                $stmt->execute([$id]);
                 $item = $stmt->fetch();
                 if (!$item) jsonError('Item not found', 404);
                 jsonSuccess($item);
@@ -350,16 +268,10 @@ function handleInventoryRoutes(PDO $pdo, string $method, array $uriParts): void
                 $input = getJsonInput();
                 
                 // Fetch current item for logging delta
-                $currentStmt = $pdo->prepare('SELECT * FROM inventory_items WHERE id = ? AND organization_id = ?');
-                $currentStmt->execute([$id, $organizationId]);
+                $currentStmt = $pdo->prepare('SELECT * FROM inventory_items WHERE id = ?');
+                $currentStmt->execute([$id]);
                 $current = $currentStmt->fetch();
                 if (!$current) jsonError('Item not found', 404);
-                $locationId = array_key_exists('location_id', $input)
-                    ? (trim((string)$input['location_id']) !== '' ? trim((string)$input['location_id']) : null)
-                    : $current['location_id'];
-                if ($locationId !== null) {
-                    requireOrganizationLocation($pdo, (string)$locationId, $organizationId);
-                }
 
                 $stmt = $pdo->prepare('
                     UPDATE inventory_items SET
@@ -377,8 +289,6 @@ function handleInventoryRoutes(PDO $pdo, string $method, array $uriParts): void
                         bundle_yards = ?,
                         bundle_price = ?,
                         bundle_cost = ?,
-                        bundle_quantity = ?,
-                        yard_quantity = ?,
                         cut_size_mm = ?,
                         quantity = ?,
                         reorder_level = ?,
@@ -386,35 +296,10 @@ function handleInventoryRoutes(PDO $pdo, string $method, array $uriParts): void
                         supplier = ?,
                         location_id = ?,
                         last_updated = NOW()
-                    WHERE id = ? AND organization_id = ?
+                    WHERE id = ?
                 ');
 
-                $unitOfMeasure = $input['unit_of_measure'] ?? $current['unit_of_measure'];
-                $newBundleQuantity = array_key_exists('bundle_quantity', $input)
-                    ? (float)$input['bundle_quantity']
-                    : (float)($current['bundle_quantity'] ?? 0);
-                $newYardQuantity = array_key_exists('yard_quantity', $input)
-                    ? (float)$input['yard_quantity']
-                    : (float)($current['yard_quantity'] ?? 0);
-                $newQty = isset($input['quantity'])
-                    ? (float)$input['quantity']
-                    : (float)$current['quantity'];
-
-                if ($unitOfMeasure === 'yard') {
-                    if (array_key_exists('bundle_quantity', $input) || array_key_exists('yard_quantity', $input)) {
-                        $newQty = ($newBundleQuantity * 100) + $newYardQuantity;
-                    } else {
-                        if ($newQty >= $newBundleQuantity * 100) {
-                            $newYardQuantity = $newQty - ($newBundleQuantity * 100);
-                        } else {
-                            $newBundleQuantity = 0;
-                            $newYardQuantity = $newQty;
-                        }
-                    }
-                } else {
-                    $newBundleQuantity = 0;
-                    $newYardQuantity = 0;
-                }
+                $newQty = isset($input['quantity']) ? (float)$input['quantity'] : (float)$current['quantity'];
 
                 $stmt->execute([
                     $input['name'] ?? $current['name'],
@@ -428,52 +313,48 @@ function handleInventoryRoutes(PDO $pdo, string $method, array $uriParts): void
                     $input['unit_of_measure'] ?? $current['unit_of_measure'],
                     isset($input['units_per_box']) ? (int)$input['units_per_box'] : $current['units_per_box'],
                     isset($input['unit_cost']) ? (float)$input['unit_cost'] : $current['unit_cost'],
-                    ($unitOfMeasure === 'yard')
+                    (($input['unit_of_measure'] ?? $current['unit_of_measure']) === 'yard')
                         ? 100.0
                         : (isset($input['bundle_yards']) ? (float)$input['bundle_yards'] : $current['bundle_yards']),
                     isset($input['bundle_price']) ? (float)$input['bundle_price'] : $current['bundle_price'],
                     isset($input['bundle_cost']) ? (float)$input['bundle_cost'] : $current['bundle_cost'],
-                    $newBundleQuantity,
-                    $newYardQuantity,
                     isset($input['cut_size_mm']) ? (float)$input['cut_size_mm'] : $current['cut_size_mm'],
                     $newQty,
                     isset($input['reorder_level']) ? (float)$input['reorder_level'] : (float)$current['reorder_level'],
                     isset($input['unit_price']) ? (float)$input['unit_price'] : (float)$current['unit_price'],
                     $input['supplier'] ?? $current['supplier'],
-                    $locationId,
-                    $id,
-                    $organizationId
+                    $input['location_id'] ?? $current['location_id'],
+                    $id
                 ]);
 
                 // If quantity changed, record stock movement
                 $delta = $newQty - (float)$current['quantity'];
                 if ($delta !== 0) {
-                    $movStmt = $pdo->prepare('INSERT INTO stock_movements (id, organization_id, item_id, item_name, change_amount, reason, location_id, user_email) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+                    $movStmt = $pdo->prepare('INSERT INTO stock_movements (id, item_id, item_name, change_amount, reason, location_id, user_email) VALUES (?, ?, ?, ?, ?, ?, ?)');
                     $movStmt->execute([
                         generateUuid(),
-                        $organizationId,
                         $id,
                         $input['name'] ?? $current['name'],
                         $delta,
                         'Inventory Update / Manual Edit',
-                        $locationId,
+                        $input['location_id'] ?? $current['location_id'],
                         $auth['email'] ?? 'system'
                     ]);
                 }
 
                 // Return updated item
-                $fetchUpdated = $pdo->prepare('SELECT * FROM inventory_items WHERE id = ? AND organization_id = ?');
-                $fetchUpdated->execute([$id, $organizationId]);
+                $fetchUpdated = $pdo->prepare('SELECT * FROM inventory_items WHERE id = ?');
+                $fetchUpdated->execute([$id]);
                 jsonSuccess($fetchUpdated->fetch(), 200, 'Item updated successfully');
                 break;
 
             case 'DELETE':
                 if ($auth['role'] === 'demo') jsonError('Demo account cannot delete inventory', 403);
-                $imageStmt = $pdo->prepare('SELECT image_url FROM inventory_items WHERE id = ? AND organization_id = ?');
-                $imageStmt->execute([$id, $organizationId]);
+                $imageStmt = $pdo->prepare('SELECT image_url FROM inventory_items WHERE id = ?');
+                $imageStmt->execute([$id]);
                 $imageUrl = $imageStmt->fetchColumn();
-                $stmt = $pdo->prepare('DELETE FROM inventory_items WHERE id = ? AND organization_id = ?');
-                $stmt->execute([$id, $organizationId]);
+                $stmt = $pdo->prepare('DELETE FROM inventory_items WHERE id = ?');
+                $stmt->execute([$id]);
                 $filename = basename((string)(parse_url((string)$imageUrl, PHP_URL_PATH) ?: ''));
                 if (preg_match('/\A[a-f0-9]{32}\.(?:jpg|png|webp|gif)\z/i', $filename)) {
                     $imagePath = __DIR__ . '/../storage/product-images/' . $filename;
@@ -490,13 +371,11 @@ function handleInventoryRoutes(PDO $pdo, string $method, array $uriParts): void
     // Collection operations: /api/inventory
     switch ($method) {
         case 'GET':
-            $stmt = $pdo->prepare('
+            $stmt = $pdo->query('
                 SELECT i.*
                 FROM inventory_items i
-                WHERE i.organization_id = ?
                 ORDER BY i.name ASC
             ');
-            $stmt->execute([$organizationId]);
             $items = $stmt->fetchAll();
             jsonSuccess($items);
             break;
@@ -510,11 +389,6 @@ function handleInventoryRoutes(PDO $pdo, string $method, array $uriParts): void
             if (empty($name)) {
                 jsonError('Product name is required', 400);
             }
-            $locationId = trim((string)($input['location_id'] ?? ''));
-            $locationId = $locationId !== '' ? $locationId : null;
-            if ($locationId !== null) {
-                requireOrganizationLocation($pdo, $locationId, $organizationId);
-            }
 
             $id = generateUuid();
             if ($sku === '') {
@@ -522,8 +396,8 @@ function handleInventoryRoutes(PDO $pdo, string $method, array $uriParts): void
             }
 
             // Check SKU uniqueness
-            $check = $pdo->prepare('SELECT id FROM inventory_items WHERE sku = ? AND organization_id = ?');
-            $check->execute([$sku, $organizationId]);
+            $check = $pdo->prepare('SELECT id FROM inventory_items WHERE sku = ?');
+            $check->execute([$sku]);
             if ($check->fetch()) {
                 jsonError("Item with SKU '$sku' already exists", 400);
             }
@@ -538,13 +412,12 @@ function handleInventoryRoutes(PDO $pdo, string $method, array $uriParts): void
             $unitCost = isset($input['unit_cost']) ? (float)$input['unit_cost'] : $unitPrice;
 
             $stmt = $pdo->prepare('
-                INSERT INTO inventory_items (id, organization_id, name, sku, category, type, brand, color, size, unit_type, unit_of_measure, units_per_box, unit_cost, bundle_yards, bundle_price, bundle_cost, bundle_quantity, yard_quantity, cut_size_mm, quantity, reorder_level, unit_price, supplier, location_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO inventory_items (id, name, sku, category, type, brand, color, size, unit_type, unit_of_measure, units_per_box, unit_cost, bundle_yards, bundle_price, bundle_cost, cut_size_mm, quantity, reorder_level, unit_price, supplier, location_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ');
 
             $stmt->execute([
                 $id,
-                $organizationId,
                 $name,
                 $sku,
                 $input['category'] ?? null,
@@ -560,34 +433,30 @@ function handleInventoryRoutes(PDO $pdo, string $method, array $uriParts): void
                     : (isset($input['bundle_yards']) ? (float)$input['bundle_yards'] : null),
                 isset($input['bundle_price']) ? (float)$input['bundle_price'] : null,
                 isset($input['bundle_cost']) ? (float)$input['bundle_cost'] : null,
-                isset($input['bundle_quantity']) ? (float)$input['bundle_quantity'] : 0,
-                isset($input['yard_quantity']) ? (float)$input['yard_quantity'] : (($input['unit_of_measure'] ?? null) === 'yard' ? $quantity : 0),
                 isset($input['cut_size_mm']) ? (float)$input['cut_size_mm'] : null,
                 $quantity,
                 $reorderLevel,
                 $unitPrice,
                 $input['supplier'] ?? null,
-                $locationId,
+                $input['location_id'] ?? null,
             ]);
 
             // If initial quantity > 0, log stock movement & create initial batch
             if ($quantity > 0) {
-                $movStmt = $pdo->prepare('INSERT INTO stock_movements (id, organization_id, item_id, item_name, change_amount, reason, location_id, user_email) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+                $movStmt = $pdo->prepare('INSERT INTO stock_movements (id, item_id, item_name, change_amount, reason, location_id, user_email) VALUES (?, ?, ?, ?, ?, ?, ?)');
                 $movStmt->execute([
                     generateUuid(),
-                    $organizationId,
                     $id,
                     $name,
                     $quantity,
                     'Initial Stock Setup',
-                    $locationId,
+                    $input['location_id'] ?? null,
                     $auth['email'] ?? 'system'
                 ]);
 
-                $batchStmt = $pdo->prepare('INSERT INTO inventory_batches (id, organization_id, sku, inventory_item_id, batch_code, initial_quantity, on_hand_quantity, unit_cost) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+                $batchStmt = $pdo->prepare('INSERT INTO inventory_batches (id, sku, inventory_item_id, batch_code, initial_quantity, on_hand_quantity, unit_cost) VALUES (?, ?, ?, ?, ?, ?, ?)');
                 $batchStmt->execute([
                     generateUuid(),
-                    $organizationId,
                     $sku,
                     $id,
                     'INIT-' . strtoupper(substr(uniqid(), -6)),
@@ -597,8 +466,8 @@ function handleInventoryRoutes(PDO $pdo, string $method, array $uriParts): void
                 ]);
             }
 
-            $fetchNew = $pdo->prepare('SELECT * FROM inventory_items WHERE id = ? AND organization_id = ?');
-            $fetchNew->execute([$id, $organizationId]);
+            $fetchNew = $pdo->prepare('SELECT * FROM inventory_items WHERE id = ?');
+            $fetchNew->execute([$id]);
             jsonSuccess($fetchNew->fetch(), 201, 'Product created successfully');
             break;
 
